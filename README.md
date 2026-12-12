@@ -4,6 +4,50 @@ Scripts that set up Fedora on the Lenovo IdeaPad Duet 5 12IAU7 with its
 detachable keyboard, running the **LXQt Wayland session on the Miriway
 compositor**.
 
+## Supported device and system
+
+The scripts are written for and tested on exactly this setup; on other
+models or releases expect to adapt device IDs, kernel patches and paths.
+
+| | |
+|---|---|
+| Device | Lenovo IdeaPad Duet 5 12IAU7, machine type **82TQ** (Intel Alder Lake, IPU6 cameras), with its detachable keyboard (USB 17EF:6139) |
+| Operating system | **Fedora Linux 45, LXQt spin** (`VARIANT_ID=lxqt`), x86_64 |
+| Desktop | LXQt 2.5 Wayland session on the Miriway 26.08 compositor |
+| Kernel | 7.3.8-300.fc45 (camera modules are rebuilt for new kernels by DKMS) |
+
+## Scripts
+
+| Script | Description |
+|---|---|
+| `setup-bluetooth.sh` | Blueman tray applet and Bluetooth service |
+| `set-slovak-locale.sh` | Slovak keyboard, timezone, NTP, Slovak formats |
+| `fix-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; touch/stylus calibration |
+| `setup-duet-keys.sh` | Installs all button and Fn-key handling from `duet-keys/` |
+| `setup-luks-tpm.sh` | Automatic LUKS unlock with the TPM (Clevis, PCR 7) |
+| `setup-swap.sh` | 16 GiB swap file on Btrfs alongside zram |
+| `setup-power-profiles.sh` | Lenovo firmware power profiles in the LXQt tray |
+| `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard while the keyboard is detached |
+| `setup-camera.sh` | Front and rear cameras: kernel modules, libcamera, tuning, PipeWire |
+| `duet-keys/duet-fn-keys.py` | Service: Fn keys the kernel drops |
+| `duet-keys/duet-dock-watchdog.py` | Service: resets the dock keyboard when its touchpad breaks |
+| `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
+| `duet-keys/duet-brightness.sh` | Brightness up/down without root (logind) |
+| `duet-keys/duet-sleep.py` | Power button → sleep |
+| `duet-keys/duet-lock.sh` | Screen lock with swaylock |
+| `duet-keys/lxqt-leave-wrapper.sh` | Fixes `lxqt-leave --lockscreen` under Miriway |
+| `duet-keys/duet-screenshot.sh` | Screenshot of screen or region to file and clipboard |
+| `duet-keys/tools/hidcap.py` | Debug: print raw HID reports of the dock keyboard |
+| `onscreen-keyboard/duet-osk.py` | Service: shows Maliit only while the keyboard is detached |
+| `camera/kernel/dkms-build.sh` | DKMS build of the ov5675, gc5035, int3472 and ipu-bridge modules |
+| `camera/kernel/ipu-bridge-patch.py` | Adds the Duet 5 sensors to the stock ipu-bridge module |
+| `camera/tools/gc5035-win-regs.py` | Extracts GC5035 register tables from the Windows driver |
+| `camera/tools/make-tuning.py` | Writes the libcamera tuning file from the Windows `.aiqb` |
+| `camera/tools/rgbir-check.py` | Measures the RGB-IR mosaic phase of a raw frame |
+| `win11-dump/06-linux-side/collect-on-linux.sh` | Collects ACPI and camera data on Linux (as root) |
+
+## Running the setup scripts
+
 | Script | What it does | Run as |
 |---|---|---|
 | `setup-bluetooth.sh` | Bluetooth: Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` (normal user, asks for sudo itself) |
@@ -216,6 +260,7 @@ duet-keys/
   duet-screenshot.sh               -> ~/.local/bin/duet-screenshot
   tools/hidcap.py                  raw HID capture, for debugging new keys
 win11-dump/                        hardware data collected from Windows
+  05-drivers/                      Intel Windows camera drivers: local only, not in git
 ```
 
 Packages installed: `swaylock`, `grim`, `slurp`, `wl-clipboard`.

@@ -29,3 +29,7 @@ duet5-linux-collect-*/
 *~
 *.swp
 .directory
+
+# Intel Windows camera drivers: proprietary, kept only locally
+# (setup-camera.sh reads the tuning files and gc5035.sys from here)
+win11-dump/05-drivers/

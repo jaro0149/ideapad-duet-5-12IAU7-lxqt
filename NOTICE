@@ -17,8 +17,10 @@ files *.aiqb and gc5035.sys from it at install time).
                     iacamera64.inf     Copyright (c) 2018 - 2022 Intel Corporation
                     iactrllogic64.inf  Copyright (c) 2010-2020 Intel Corporation
                     iaisp64.inf        Copyright (c) 2020-2021 Intel Corporation
-                  Redistribution may not be permitted: do not publish these
-                  files without checking the driver's license terms.
+                  Not tracked in git (see .gitignore): redistribution may not
+                  be permitted. Copy them from the Windows installation
+                  (C:\Windows\System32\DriverStore\FileRepository) into
+                  win11-dump/05-drivers/ before running setup-camera.sh.
   01-04/*         Dumps of device, ACPI and registry data of the machine.
   06-linux-side/  collect-on-linux.sh: own script, MIT License.
 
