@@ -98,7 +98,7 @@ cp.set("Screensaver", "lock_command_wayland", cmd)
 with open(path, "w") as f: cp.write(f, space_around_delimiters=False)
 PY
 
-step "Miriway key bindings ($SETTINGS)"
+step "Miriway key bindings ($SETTINGS): Fn+F1..F12, PrtSc, power and volume buttons"
 cp -a "$SETTINGS" "$SETTINGS.bak.$STAMP"
 # Remove our previous block and any binding of the same keys left by older
 # versions of this setup (or LXQt defaults that do not work under Wayland).
@@ -109,10 +109,11 @@ sed -i -E \
     "$SETTINGS"
 cat >> "$SETTINGS" <<EOF
 # >>> duet-keys (managed by setup-duet-keys.sh - edits here are overwritten)
-# Volume: side buttons, keyboard Fn keys
-command_plain=XF86AudioRaiseVolume:wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
-command_plain=XF86AudioLowerVolume:wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+# Fn+F1 / Fn+F2 / Fn+F3: mute / volume down / volume up
+# (volume down/up are also the side buttons, held: duet-volume-repeat)
 command_plain=XF86AudioMute:wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+command_plain=XF86AudioLowerVolume:wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+command_plain=XF86AudioRaiseVolume:wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 # Fn+F4: mic mute
 command_plain=XF86AudioMicMute:wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
 # Fn+F5 / Fn+F6: brightness

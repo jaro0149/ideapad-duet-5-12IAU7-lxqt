@@ -194,7 +194,8 @@ that process, so they do not get the on-screen keyboard either.
 | Key | Action | How it works |
 |---|---|---|
 | Volume side buttons | Volume up/down; **hold to repeat** | Miriway binding (one step per press) + user service `duet-volume-repeat` |
-| Keyboard mute / volume keys | Mute / volume down / volume up | Miriway binding |
+| Fn+F1 | Mute / unmute speakers | Miriway binding → `wpctl set-mute` |
+| Fn+F2 / Fn+F3 | Volume down / up (5 % steps, max 100 %) | Miriway binding → `wpctl set-volume` |
 | Fn+F4 | Mic mute | hwdb remaps usage 0x200 → `KEY_MICMUTE`, then Miriway binding |
 | Fn+F5 / Fn+F6 | Brightness down / up (10 % steps, never below 3 %) | Miriway binding → `duet-brightness` (via systemd-logind, no root) |
 | Fn+F7 | File manager (PCManFM-Qt) | Key sends Meta+P → Miriway binding |
