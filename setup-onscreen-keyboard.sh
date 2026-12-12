@@ -18,9 +18,11 @@ fi
 
 SRC="$(cd "$(dirname "$0")" && pwd)/onscreen-keyboard"
 
-echo "==> Packages: maliit-keyboard, qt5-qtwayland (Maliit is a Qt 5 app)"
+echo "==> Packages: maliit-keyboard, qt5-qtwayland, qt5-qtsvg (Maliit is a Qt 5 app)"
 MISSING=()
-for p in maliit-keyboard qt5-qtwayland; do rpm -q "$p" >/dev/null 2>&1 || MISSING+=("$p"); done
+# qt5-qtsvg: Shift, Backspace and Enter are SVG icons (Breeze theme); without
+# the Qt 5 SVG plugin those keys are blank.
+for p in maliit-keyboard qt5-qtwayland qt5-qtsvg; do rpm -q "$p" >/dev/null 2>&1 || MISSING+=("$p"); done
 if ((${#MISSING[@]})); then sudo dnf install -y "${MISSING[@]}"; else echo "already installed"; fi
 
 echo "==> Helper, user service and session autostart"
@@ -39,6 +41,14 @@ echo "==> Desktop icons: no on-screen keyboard"
 sed -E 's|^Exec=(.*)$|Exec=env QT_IM_MODULE=compose \1|' /etc/xdg/autostart/lxqt-desktop.desktop \
     > "$HOME/.config/autostart/lxqt-desktop.desktop"
 grep '^Exec=' "$HOME/.config/autostart/lxqt-desktop.desktop"
+
+echo "==> Keyboard size: device profile duet5 (30% of the screen height in"
+echo "    landscape instead of 39%, 24% in portrait instead of 30%)"
+# Maliit reads maliit/keyboard2/devices/<device>.json from the XDG data dirs;
+# edit onscreen-keyboard/maliit-duet5.json and rerun to change the size.
+install -D -m 644 "$SRC/maliit-duet5.json" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/maliit/keyboard2/devices/duet5.json"
+gsettings set org.maliit.keyboard.maliit device duet5
 
 echo "==> Starting it now"
 systemctl --user restart duet-osk.service
