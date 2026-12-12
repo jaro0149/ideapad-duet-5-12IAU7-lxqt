@@ -44,7 +44,6 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `camera/tools/gc5035-win-regs.py` | Extracts GC5035 register tables from the Windows driver |
 | `camera/tools/make-tuning.py` | Writes the libcamera tuning file from the Windows `.aiqb` |
 | `camera/tools/rgbir-check.py` | Measures the RGB-IR mosaic phase of a raw frame |
-| `win11-dump/06-linux-side/collect-on-linux.sh` | Collects ACPI and camera data on Linux (as root) |
 
 ## Running the setup scripts
 

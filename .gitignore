@@ -22,9 +22,6 @@ camera/kernel/gc5035-win-regs.h
 *.orig
 *.rej
 
-# Output folders of win11-dump/06-linux-side/collect-on-linux.sh
-duet5-linux-collect-*/
-
 # Editor and desktop noise
 *~
 *.swp
