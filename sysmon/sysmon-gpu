@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Prints the Intel iGPU busy percentage once a second ("GPU  9%"), for the
+# LXQt panel's Custom Command widget (continuous output) or a terminal.
+#
+# Busy % = time the GPU was not in its RC6 sleep state, from the driver's
+# idle-residency counter; no root needed. It counts "GPU awake", which is
+# close to but slightly above the busiest engine's load.
+#   i915: /sys/class/drm/cardN/gt/gt0/rc6_residency_ms
+#   xe:   /sys/class/drm/cardN/device/tile0/gt0/gtidle/idle_residency_ms
+# Installed by setup-sysmon.sh into ~/.local/bin.
+set -u
+INTERVAL="${1:-1}"
+
+counter=
+for f in /sys/class/drm/card[0-9]*/gt/gt0/rc6_residency_ms \
+         /sys/class/drm/card[0-9]*/device/tile0/gt0/gtidle/idle_residency_ms; do
+    [[ -r $f ]] && { counter=$f; break; }
+done
+if [[ -z $counter ]]; then
+    echo "GPU n/a"
+    exec sleep infinity
+fi
+
+now_ms() { local t=${EPOCHREALTIME/[.,]/}; echo $(( t / 1000 )); }
+
+idle0=$(<"$counter"); t0=$(now_ms)
+while sleep "$INTERVAL"; do
+    idle1=$(<"$counter"); t1=$(now_ms)
+    dt=$(( t1 - t0 ))
+    if (( dt > 0 )); then
+        busy=$(( 100 - (idle1 - idle0) * 100 / dt ))
+        (( busy < 0 )) && busy=0
+        (( busy > 100 )) && busy=100
+        # exits when the panel closes the pipe
+        printf 'GPU %3d%%\n' "$busy" || exit 0
+    fi
+    idle0=$idle1; t0=$t1
+done

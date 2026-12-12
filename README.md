@@ -29,6 +29,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-power-profiles.sh` | Lenovo firmware power profiles in the LXQt tray |
 | `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard while the keyboard is detached |
 | `setup-camera.sh` | Front and rear cameras: kernel modules, libcamera, tuning, PipeWire |
+| `setup-sysmon.sh` | Per-core CPU, RAM and swap graphs and iGPU load in the LXQt panel |
 | `duet-keys/duet-fn-keys.py` | Service: Fn keys the kernel drops |
 | `duet-keys/duet-dock-watchdog.py` | Service: resets the dock keyboard when its touchpad breaks |
 | `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
@@ -58,6 +59,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-power-profiles.sh` | Battery saving / balanced / performance modes (Lenovo firmware profiles) via power-profiles-daemon, switchable from LXQt's battery tray icon | `./setup-power-profiles.sh` (normal user, asks for sudo itself) |
 | `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard that appears when a text field gets focus, active only while the keyboard is detached | `./setup-onscreen-keyboard.sh` (normal user, asks for sudo itself) |
 | `setup-camera.sh` | **Cameras**: front (OV5678 RGB-IR) and rear (GC5035) on the Intel IPU6: kernel driver via DKMS (Secure Boot signed), libcamera with RGB-IR colour conversion, colour tuning from the Windows driver, PipeWire/Firefox integration; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` (normal user, asks for sudo itself) |
+| `setup-sysmon.sh` | Panel graphs (LXQt "System Statistics" plugin): one per CPU core, plus RAM and swap, and an iGPU busy % text widget (Custom Command plugin, `sysmon/sysmon-gpu`), first on the right side of the panel; `status`, `uninstall` | `./setup-sysmon.sh` (normal user) |
 
 On a fresh install, run them in the order listed. Each script can be run again
 safely: settings are replaced, never duplicated.
