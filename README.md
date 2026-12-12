@@ -31,6 +31,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-camera.sh` | Front and rear cameras: kernel modules, libcamera, tuning, PipeWire |
 | `setup-sysmon.sh` | Per-core CPU, RAM and swap graphs and iGPU load in the LXQt panel |
 | `setup-bt-folio.sh` | Keyboard cover over Bluetooth: HID-BPF fix for its over-long HID descriptor |
+| `setup-background.sh` | One picture as login screen and lock screen background |
 | `duet-keys/duet-fn-keys.py` | Service: Fn keys the kernel drops |
 | `duet-keys/duet-dock-watchdog.py` | Service: resets the dock keyboard when its touchpad breaks |
 | `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
@@ -62,6 +63,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-camera.sh` | **Cameras**: front (OV5678 RGB-IR) and rear (GC5035) on the Intel IPU6: kernel driver via DKMS (Secure Boot signed), libcamera with RGB-IR colour conversion, colour tuning from the Windows driver, PipeWire/Firefox integration; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` (normal user, asks for sudo itself) |
 | `setup-sysmon.sh` | Panel graphs (LXQt "System Statistics" plugin): one per CPU core, plus RAM and swap, and an iGPU busy % text widget (Custom Command plugin, `sysmon/sysmon-gpu`), first on the right side of the panel; `status`, `uninstall` | `./setup-sysmon.sh` (normal user) |
 | `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: its HID descriptor is longer than BlueZ's 512-byte limit, so the kernel ignores it and keys do nothing; a HID-BPF program (`bt-folio/`) trims it to the complete keyboard, touchpad (as mouse) and media key part, loaded by udev-hid-bpf; `status`, `uninstall` | `./setup-bt-folio.sh` (normal user, asks for sudo itself) |
+| `setup-background.sh` | Sets a JPEG or PNG picture as the background of the SDDM login screen and the swaylock lock screen; `status`, `uninstall` | `./setup-background.sh <picture>` (normal user, asks for sudo itself) |
 
 On a fresh install, run them in the order listed. Each script can be run again
 safely: settings are replaced, never duplicated.
@@ -124,6 +126,27 @@ If colours look swapped (red and blue), run `./setup-camera.sh rgbir-check --red
 with something red filling the view and put the reported pattern in
 `/etc/libcamera/configuration.yaml`. `./setup-camera.sh uninstall` removes
 everything.
+
+## Login and lock screen background
+
+`./setup-background.sh ~/Pictures/Wallpapers/picture.jpg` puts one picture
+behind both the login screen and the lock screen. Run it again with another
+picture to change it; `uninstall` goes back to the stock look.
+
+* The picture is copied to `/usr/share/backgrounds/duet5-background.jpg`
+  (or `.png`). The login screen runs as the `sddm` user and cannot read your
+  home folder. The copy also keeps working if you move or delete the original.
+* **Login screen:** Fedora's SDDM config names the theme `01-breeze-fedora`,
+  which the LXQt spin does not install. SDDM then falls back to its embedded
+  theme, whose background cannot be changed. The script selects the installed
+  `maldives` theme (it looks the same) in `/etc/sddm.conf.d/10-theme.conf` and
+  sets its background in
+  `/usr/share/sddm/themes/maldives/theme.conf.user`, which package updates
+  leave alone. It shows from the next logout or reboot.
+* **Lock screen:** `image=` and `scaling=fill` in `~/.config/swaylock/config`.
+  `duet-lock` and `duet-sleep` read it on every lock, so rerunning
+  `setup-duet-keys.sh` keeps it. The picture fills the screen and is cropped,
+  not stretched; if it cannot be loaded, the screen stays black.
 
 ## Touchscreen calibration
 
