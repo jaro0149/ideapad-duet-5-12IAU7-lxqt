@@ -216,6 +216,9 @@ that process, so they do not get the on-screen keyboard either.
 
 Screenshots are saved to `~/Pictures/Screenshots/` and copied to the clipboard.
 
+All keys work the same with the keyboard attached and over Bluetooth (for
+Bluetooth, run `setup-bt-folio.sh` first).
+
 ## Why this is needed
 
 * **LXQt's key handling is X11-only.** LXQt handles volume, brightness, power,
@@ -230,7 +233,9 @@ Screenshots are saved to `~/Pictures/Screenshots/` and copied to the clipboard.
   (0x010010) as HID consumer usages above the keyboard's own declared maximum
   (0x23C), so the kernel throws them away. The root service `duet-fn-keys`
   reads the raw HID consumer reports and handles them. It parses only report
-  ID 3 (media keys) and never stores or logs anything.
+  ID 3 (media keys) and never stores or logs anything. Over Bluetooth the
+  keyboard sends the same reports; the service reads the USB and Bluetooth
+  devices at the same time and picks up a newly connected one within seconds.
 * **Lock screen.** LXQt's `lxqt-leave --lockscreen` fails under Miriway
   ("Failed to run """), and Miriway runs it on every lock and idle timeout.
   `~/.local/bin/lxqt-leave` (ahead of `/usr/bin` in `PATH`) sends

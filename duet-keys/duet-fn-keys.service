@@ -1,5 +1,5 @@
 [Unit]
-Description=Extra Fn keys (F8 flight mode, PrtSc area screenshot, Insert editor) for the Lenovo Duet 5 dock keyboard
+Description=Extra Fn keys (F8 flight mode, PrtSc area screenshot, Insert editor) for the Lenovo Duet 5 dock keyboard (USB and Bluetooth)
 StartLimitIntervalSec=0
 
 [Service]

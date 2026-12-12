@@ -1,5 +1,11 @@
-# Lenovo IdeaPad Duet 5 detachable keyboard (USB 17EF:6139)
-# Fn+F4 sends the non-standard consumer usage 0x200: map it to Mic Mute.
-# Matches only the keyboard device ("...Keyboard"), not the touchpad/mouse ones.
+# Lenovo IdeaPad Duet 5 detachable keyboard (USB 17EF:6139, Bluetooth "Lenovo
+# Duet 5 BT Folio"): Fn+F4 sends the non-standard consumer usage 0x200, map it
+# to Mic Mute.
+# USB: matches only the keyboard device ("...Keyboard"), not the touchpad/mouse.
 evdev:name:DOKING Duet 5 USB Composite Device Keyboard:*
+ KEYBOARD_KEY_c0200=micmute
+
+# Bluetooth: the consumer keys may be on the main device or on a separate
+# "... Consumer Control" device, depending on the HID driver: match all.
+evdev:name:Lenovo Duet 5 BT Folio*:*
  KEYBOARD_KEY_c0200=micmute

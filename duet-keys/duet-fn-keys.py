@@ -1,5 +1,8 @@
 #!/usr/bin/python3 -I
-"""Fn keys of the Lenovo Duet 5 dock keyboard (USB 17EF:6139) that the kernel drops.
+"""Fn keys of the Lenovo Duet 5 dock keyboard that the kernel drops.
+
+Works attached (USB 17EF:6139) and over Bluetooth ("Lenovo Duet 5 BT Folio",
+same ID on bus 0005, needs setup-bt-folio.sh); both send the same reports.
 
 Some Fn combinations send HID consumer usages above the logical maximum (0x23C)
 in the keyboard's report descriptor, so the kernel discards them and no input
@@ -12,17 +15,21 @@ interface and handles them:
   Fn+Insert usage 0x010010  emit KEY_EDITOR (XF86Editor -> FeatherPad in Miriway)
 
 Only consumer reports (report ID 3) are parsed; nothing is stored or logged.
-Exits when the keyboard is unplugged; systemd restarts it.
+Reads all matching hidraw nodes at once (attached, the folio is often also
+connected over Bluetooth) and looks for new ones every few seconds.
 """
 import fcntl
 import glob
 import os
+import select
 import struct
 import subprocess
 import sys
 import time
 
-HID_ID = "0003:000017EF:00006139"
+HID_IDS = ("0003:000017EF:00006139",   # USB (attached)
+           "0005:000017EF:00006139")   # Bluetooth
+RESCAN_SECONDS = 3
 KBD_DESCRIPTOR_PREFIX = bytes.fromhex("05010906")  # Generic Desktop / Keyboard
 CONSUMER_REPORT_ID = 3
 USAGE_AIRPLANE = 0x004000
@@ -61,19 +68,22 @@ class VirtualKeys:
 
 
 def find_hidraw():
+    """All hidraw nodes of the keyboard interface, USB and Bluetooth."""
+    found = []
     for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
         dev = os.path.join(node, "device")
         try:
             with open(os.path.join(dev, "uevent")) as f:
-                if f"HID_ID={HID_ID}" not in f.read():
-                    continue
+                uevent = f.read()
+            if not any(f"HID_ID={i}" in uevent for i in HID_IDS):
+                continue
             with open(os.path.join(dev, "report_descriptor"), "rb") as f:
                 if f.read(4) != KBD_DESCRIPTOR_PREFIX:
                     continue
         except OSError:
             continue
-        return "/dev/" + os.path.basename(node)
-    return None
+        found.append("/dev/" + os.path.basename(node))
+    return found
 
 
 def wifi_on():
@@ -98,34 +108,53 @@ def toggle_radios():
         time.sleep(0.5)
 
 
+def handle(usage, keys):
+    if usage == USAGE_AIRPLANE:
+        toggle_radios()
+    elif usage in VIRTUAL_KEYS:
+        keys.tap(VIRTUAL_KEYS[usage])
+
+
 def main():
-    path = find_hidraw()
-    if not path:
-        print("Duet 5 dock keyboard not found", file=sys.stderr)
-        return 1
     keys = VirtualKeys(sorted(set(VIRTUAL_KEYS.values())))
-    fd = os.open(path, os.O_RDONLY)
-    pressed = None
+    fds = {}      # fd -> hidraw path
+    pressed = {}  # fd -> usage held down
+    last_scan = 0.0
     while True:
-        try:
-            data = os.read(fd, 64)
-        except OSError:
-            return 1  # keyboard detached
-        if not data:
-            return 1
-        if data[0] != CONSUMER_REPORT_ID or len(data) < 4:
+        now = time.monotonic()
+        if now - last_scan >= RESCAN_SECONDS:
+            last_scan = now
+            open_paths = set(fds.values())
+            for path in find_hidraw():
+                if path not in open_paths:
+                    try:
+                        fds[os.open(path, os.O_RDONLY)] = path
+                    except OSError:
+                        pass
+        if not fds:
+            time.sleep(RESCAN_SECONDS)
             continue
-        usage = int.from_bytes(data[1:4], "little")
-        if usage == 0:
-            pressed = None
-            continue
-        if usage == pressed:
-            continue
-        pressed = usage
-        if usage == USAGE_AIRPLANE:
-            toggle_radios()
-        elif usage in VIRTUAL_KEYS:
-            keys.tap(VIRTUAL_KEYS[usage])
+        ready, _, _ = select.select(list(fds), [], [], RESCAN_SECONDS)
+        for fd in ready:
+            try:
+                data = os.read(fd, 64)
+            except OSError:
+                data = b""
+            if not data:  # keyboard detached or Bluetooth disconnected
+                os.close(fd)
+                del fds[fd]
+                pressed.pop(fd, None)
+                continue
+            if data[0] != CONSUMER_REPORT_ID or len(data) < 4:
+                continue
+            usage = int.from_bytes(data[1:4], "little")
+            if usage == 0:
+                pressed.pop(fd, None)
+                continue
+            if usage == pressed.get(fd):
+                continue
+            pressed[fd] = usage
+            handle(usage, keys)
 
 
 if __name__ == "__main__":
