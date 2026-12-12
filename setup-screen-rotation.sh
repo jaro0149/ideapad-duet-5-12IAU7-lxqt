@@ -13,7 +13,7 @@
 #      Computed from the orientation and scale of DSI-1 in the display config;
 #      rerun this script after changing either of them.
 #
-# Usage: sudo ./fix-screen-rotation.sh [right_side_up|left_side_up|upside_down|normal]
+# Usage: sudo ./setup-screen-rotation.sh [right_side_up|left_side_up|upside_down|normal]
 #   Default: right_side_up. If the boot/LUKS screen ends up rotated the wrong
 #   way, rerun with left_side_up.
 set -euo pipefail
@@ -63,7 +63,7 @@ fi
 install -D -m 644 "$USER_DISPLAY_CFG" "$SDDM_DISPLAY_CFG"
 install -d /etc/sddm.conf.d
 cat > "$SDDM_CONF" <<EOF
-# Created by fix-screen-rotation.sh: rotate the login screen like the desktop.
+# Created by setup-screen-rotation.sh: rotate the login screen like the desktop.
 [Wayland]
 CompositorCommand=/usr/bin/miriway --add-wayland-extensions=zwlr_layer_shell_v1 --display-config=static=${SDDM_DISPLAY_CFG}
 EOF
@@ -99,7 +99,7 @@ if awk -v s="$DISP_SCALE" 'BEGIN {exit !(s == 1)}'; then
 else
     echo "LIBINPUT_CALIBRATION_MATRIX=\"$MATRIX\""
     cat > "$TOUCH_RULE" <<EOF
-# Created by fix-screen-rotation.sh: compensate Miriway's touch mapping at
+# Created by setup-screen-rotation.sh: compensate Miriway's touch mapping at
 # scale $DISP_SCALE, orientation $DISP_ORIENT (touchscreen + stylus).
 ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="HIMX1234:00 *", ENV{LIBINPUT_CALIBRATION_MATRIX}="$MATRIX"
 EOF

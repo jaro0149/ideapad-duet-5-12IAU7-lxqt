@@ -21,8 +21,8 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | Script | Description |
 |---|---|
 | `setup-bluetooth.sh` | Blueman tray applet and Bluetooth service |
-| `set-slovak-locale.sh` | Slovak keyboard, timezone, NTP, Slovak formats |
-| `fix-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; touch/stylus calibration |
+| `setup-slovak-locale.sh` | Slovak keyboard, timezone, NTP, Slovak formats |
+| `setup-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; touch/stylus calibration |
 | `setup-duet-keys.sh` | Installs all button and Fn-key handling from `duet-keys/` |
 | `setup-luks-tpm.sh` | Automatic LUKS unlock with the TPM (Clevis, PCR 7) |
 | `setup-swap.sh` | 16 GiB swap file on Btrfs alongside zram |
@@ -50,8 +50,8 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | Script | What it does | Run as |
 |---|---|---|
 | `setup-bluetooth.sh` | Bluetooth: Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` (normal user, asks for sudo itself) |
-| `set-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava with summer/winter time, hardware clock in UTC, NTP time sync, English language with Slovak formats | `sudo ./set-slovak-locale.sh` |
-| `fix-screen-rotation.sh` | Rotates the portrait panel for the LUKS password prompt and the SDDM login screen; calibrates touchscreen and stylus for display scaling | `sudo ./fix-screen-rotation.sh [right_side_up\|left_side_up]` |
+| `setup-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava with summer/winter time, hardware clock in UTC, NTP time sync, English language with Slovak formats | `sudo ./setup-slovak-locale.sh` |
+| `setup-screen-rotation.sh` | Rotates the portrait panel for the LUKS password prompt and the SDDM login screen; calibrates touchscreen and stylus for display scaling | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
 | `setup-duet-keys.sh` | Configures **all buttons and Fn keys** (table below) | `./setup-duet-keys.sh` (normal user, asks for sudo itself) |
 | `setup-luks-tpm.sh` | Automatic disk unlock with the TPM via Clevis, bound to Secure Boot state (PCR 7); `status`, `bind`, `rebind`, `unbind` | `sudo ./setup-luks-tpm.sh <command>` |
 | `setup-swap.sh` | Extra 16 GiB swap file on Btrfs (`/swap/swapfile`, lower priority) in addition to the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
@@ -126,7 +126,7 @@ everything.
 With display scaling (1.5), Miriway maps touches using the physical screen
 size while windows use the scaled size. Each touch then lands 1.5x farther
 from the top-left corner, and only that corner is accurate. This affects
-finger and stylus alike. `fix-screen-rotation.sh` writes
+finger and stylus alike. `setup-screen-rotation.sh` writes
 `/etc/udev/rules.d/71-duet-touch-calibration.rules` with a libinput
 calibration matrix that shrinks touches by 1/scale around the panel corner
 shown at the top-left. The matrix is computed from the orientation and

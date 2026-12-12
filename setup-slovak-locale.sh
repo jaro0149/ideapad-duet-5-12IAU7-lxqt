@@ -2,7 +2,7 @@
 # Set Slovak keyboard, Slovak timezone (Europe/Bratislava, CET/CEST with
 # automatic summer/winter time) and synchronise the clock. Changes persist.
 #
-# Usage: sudo ./set-slovak-locale.sh
+# Usage: sudo ./setup-slovak-locale.sh
 set -euo pipefail
 
 TZ_NAME="Europe/Bratislava"
