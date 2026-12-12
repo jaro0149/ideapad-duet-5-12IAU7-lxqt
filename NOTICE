@@ -1,0 +1,47 @@
+Third-party material in this repository
+=======================================
+
+Everything not listed here is under the MIT License, see LICENSE.
+
+win11-dump/  (NOT covered by the MIT License)
+---------------------------------------------
+Hardware information and driver files copied from the Windows 11
+installation of a Lenovo IdeaPad Duet 5 12IAU7, kept only as reference
+data for the Linux camera port (setup-camera.sh reads the sensor tuning
+files *.aiqb and gc5035.sys from it at install time).
+
+  05-drivers/*    Intel camera drivers (IPU6 ADL), proprietary, all rights
+                  reserved by their owners:
+                    gc5035.inf         Copyright (c) 2018 Intel Corporation
+                    ov5678.inf         Copyright (c) 2010-2020 Intel Corporation
+                    iacamera64.inf     Copyright (c) 2018 - 2022 Intel Corporation
+                    iactrllogic64.inf  Copyright (c) 2010-2020 Intel Corporation
+                    iaisp64.inf        Copyright (c) 2020-2021 Intel Corporation
+                  Redistribution may not be permitted: do not publish these
+                  files without checking the driver's license terms.
+  01-04/*         Dumps of device, ACPI and registry data of the machine.
+  06-linux-side/  collect-on-linux.sh: own script, MIT License.
+
+camera/kernel/  (GPL-2.0, Linux kernel)
+---------------------------------------
+  ov5675-v7.3.8.c, ov5675-ovti5678.patch
+                  Linux v7.3.8 ov5675 driver, Copyright (c) 2019 Intel
+                  Corporation (Shawn Tu), and a patch to it.
+  int3472-v7.3.8/*, int3472-gcti5035-power1.patch
+                  Linux v7.3.8 INT3472 discrete control logic, by Daniel
+                  Scally and Hans de Goede, and a patch to it.
+  gc5035.c, gc5035-intel-regs.h
+                  Based on the gc5035 driver by Hao He, Xingyu Wu and Tomasz
+                  Figa (ChromeOS) and its ADL-M port by Liang Wang (Intel
+                  ipu6-drivers).
+  dkms-build.sh, dkms.conf, ipu-bridge-patch.py
+                  Own build glue, MIT License (the modules they build are
+                  GPL-2.0).
+  License text: https://spdx.org/licenses/GPL-2.0-only.html
+
+camera/libcamera/  (LGPL-2.1-or-later, libcamera)
+-------------------------------------------------
+  0001-0006 *.patch
+                  Changes to libcamera; new files carry their own copyright
+                  headers (e.g. Copyright (C) 2026, Sahan Nissanka).
+  License text: https://spdx.org/licenses/LGPL-2.1-or-later.html

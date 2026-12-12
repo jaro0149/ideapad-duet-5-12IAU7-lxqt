@@ -1,0 +1,9 @@
+[Unit]
+Description=On-screen keyboard (Maliit) while the Duet 5 keyboard is detached
+# Started by ~/.config/autostart/duet-osk.desktop once the LXQt Wayland session
+# has exported WAYLAND_DISPLAY to the systemd user environment.
+
+[Service]
+ExecStart=%h/.local/bin/duet-osk
+Restart=always
+RestartSec=5

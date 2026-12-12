@@ -1,0 +1,5 @@
+# Lenovo IdeaPad Duet 5 detachable keyboard (USB 17EF:6139)
+# Fn+F4 sends the non-standard consumer usage 0x200: map it to Mic Mute.
+# Matches only the keyboard device ("...Keyboard"), not the touchpad/mouse ones.
+evdev:name:DOKING Duet 5 USB Composite Device Keyboard:*
+ KEYBOARD_KEY_c0200=micmute

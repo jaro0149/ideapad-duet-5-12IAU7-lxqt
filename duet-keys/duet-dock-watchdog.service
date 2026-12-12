@@ -1,0 +1,11 @@
+[Unit]
+Description=Reset the Lenovo Duet 5 dock keyboard when its touchpad stops working (USB overflow)
+After=systemd-journald.service
+
+[Service]
+ExecStart=/usr/local/libexec/duet-dock-watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

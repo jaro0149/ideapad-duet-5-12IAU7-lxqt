@@ -1,0 +1,104 @@
+software_isp: rgbir: apply the RGB-IR pre-pass only to listed sensors
+
+The Lenovo IdeaPad Duet 5 has an RGB-IR front camera (OV5678, driven by
+ov5675) and an ordinary Bayer rear camera (GC5035). The pre-pass from the
+previous patch must not touch the rear camera. It now applies only to the
+sensor models in software_isp.rgbir.sensors of the global configuration,
+default [ov5675].
+
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -35,10 +35,12 @@
+ class DebayerCpu : public Debayer
+ {
+ public:
+-	DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm);
++	DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
++		   const std::string &sensorModel = {});
+ 	~DebayerCpu();
+ 
+-	static bool rgbIrRequested(const GlobalConfiguration &configuration);
++	static bool rgbIrRequested(const GlobalConfiguration &configuration,
++				   const std::string &sensorModel);
+ 
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -93,8 +93,11 @@
+  * \brief Constructs a DebayerCpu object
+  * \param[in] stats Pointer to the stats object to use
+  * \param[in] cm The camera manager
++ * \param[in] sensorModel The model of the camera sensor, for the RGB-IR
++ * pre-pass sensor list
+  */
+-DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm)
++DebayerCpu::DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
++		       const std::string &sensorModel)
+ 	: Debayer(cm), stats_(std::move(stats))
+ {
+ 	/*
+@@ -124,7 +127,7 @@
+ 
+ 	/* RGB-IR pre-pass settings, from configuration.yaml software_isp.rgbir */
+ 	RgbIrSettings &rs = rgbIrSettings_;
+-	rs.enabled = rgbIrRequested(configuration);
++	rs.enabled = rgbIrRequested(configuration, sensorModel);
+ 	if (rs.enabled) {
+ 		const ValueNode &node = configuration.configuration()["software_isp"]["rgbir"];
+ 
+@@ -194,18 +197,30 @@
+  * \brief Check whether the RGB-IR pre-pass is requested
+  * \param[in] configuration The global configuration
+  *
++ * \param[in] sensorModel The camera sensor model
++ *
+  * The pre-pass is enabled by software_isp.rgbir.enable in the configuration
+- * file, or by the LIBCAMERA_RGBIR environment variable ("0" disables it).
++ * file, or by the LIBCAMERA_RGBIR environment variable ("0" disables it), and
++ * applies only to the sensor models listed in software_isp.rgbir.sensors
++ * (default: ov5675, the RGB-IR OV5678 of the Lenovo IdeaPad Duet 5), so that
++ * ordinary Bayer cameras of the same machine are left alone.
+  *
+- * \return True if RGB-IR processing is requested
++ * \return True if RGB-IR processing is requested for this sensor
+  */
+-bool DebayerCpu::rgbIrRequested(const GlobalConfiguration &configuration)
++bool DebayerCpu::rgbIrRequested(const GlobalConfiguration &configuration,
++				const std::string &sensorModel)
+ {
+ 	bool enabled = configuration.option<bool>({ "software_isp", "rgbir", "enable" }).value_or(false);
+ 	const char *env = utils::secure_getenv("LIBCAMERA_RGBIR");
+ 	if (env)
+ 		enabled = strcmp(env, "0") != 0;
+-	return enabled;
++	if (!enabled)
++		return false;
++
++	std::vector<std::string> sensors =
++		configuration.listOption({ "software_isp", "rgbir", "sensors" })
++			.value_or(std::vector<std::string>{ "ov5675" });
++	return std::find(sensors.begin(), sensors.end(), sensorModel) != sensors.end();
+ }
+ 
+ /*
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -123,7 +123,7 @@
+ 	 * The RGB-IR pre-pass is implemented in the CPU debayer only, so it
+ 	 * takes precedence over GPU debayering.
+ 	 */
+-	if (DebayerCpu::rgbIrRequested(configuration) && softISPMode != "cpu") {
++	if (DebayerCpu::rgbIrRequested(configuration, sensor->model()) && softISPMode != "cpu") {
+ 		LOG(SoftwareIsp, Info)
+ 			<< "RGB-IR processing requested, using the CPU debayer";
+ 		softISPMode = "cpu";
+@@ -140,7 +140,7 @@
+ 
+ #endif
+ 	if (!debayer_)
+-		debayer_ = std::make_unique<DebayerCpu>(std::move(stats), cm);
++		debayer_ = std::make_unique<DebayerCpu>(std::move(stats), cm, sensor->model());
+ 
+ 	debayer_->inputBufferReady.connect(this, &SoftwareIsp::inputReady);
+ 	debayer_->outputBufferReady.connect(this, &SoftwareIsp::outputReady);

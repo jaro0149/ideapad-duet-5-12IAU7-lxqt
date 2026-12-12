@@ -1,0 +1,31 @@
+# Logs written by the setup scripts (setup-camera.sh -> camera/last-run.log)
+*.log
+
+# Python bytecode (duet-keys, onscreen-keyboard, camera/tools)
+__pycache__/
+*.py[cod]
+
+# DKMS build output of the duet5-camera kernel modules (camera/kernel/dkms-build.sh)
+camera/kernel/build/
+*.ko
+*.o
+*.mod
+*.mod.c
+.*.cmd
+modules.order
+Module.symvers
+
+# Generated at install time from the Windows driver by camera/tools/gc5035-win-regs.py
+camera/kernel/gc5035-win-regs.h
+
+# Leftovers of patch(1)
+*.orig
+*.rej
+
+# Output folders of win11-dump/06-linux-side/collect-on-linux.sh
+duet5-linux-collect-*/
+
+# Editor and desktop noise
+*~
+*.swp
+.directory

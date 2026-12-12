@@ -1,0 +1,39 @@
+﻿
+
+Manufacturer    : LENOVO
+Model           : 82TQ
+SystemFamily    : IdeaPad Duet 5 12IAU7
+SystemSKUNumber : LENOVO_MT_82TQ_BU_idea_FM_IdeaPad Duet 5 12IAU7
+
+
+
+
+
+Manufacturer      : LENOVO
+SMBIOSBIOSVersion : JXCN54WW(V1.28)
+ReleaseDate       : 30/05/2025 02:00:00
+
+
+
+
+
+Manufacturer : LENOVO
+Product      : LNVNB161216
+Version      : SDK0T76530 WIN
+
+
+
+
+
+Name : 12th Gen Intel(R) Core(TM) i3-1215U
+
+
+
+
+
+Caption     : Microsoft Windows 11 Pro
+Version     : 10.0.26300
+BuildNumber : 26300
+
+
+

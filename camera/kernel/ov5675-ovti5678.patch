@@ -1,0 +1,155 @@
+media: i2c: ov5675: support the OVTI5678 RGB-IR module (Lenovo IdeaPad Duet 5 12IAU7)
+
+The "OV5678" front camera module reports chip id 0x5675 and uses 2 CSI-2
+lanes, a 19.2 MHz MCLK and a 450 MHz link, like the OV5675, but carries a
+4x4 RGB-IR colour filter array.
+
+- Match the OVTI5678 ACPI HID.
+- Expose only the full resolution mode for OVTI5678: 2x2 binning averages
+  infrared pixels into colour pixels and destroys the mosaic
+  (module parameter ovti5678_binning=1 restores the binned mode).
+- Defer the probe until ipu-bridge has created the fwnode graph endpoint,
+  instead of failing for good when the sensor probes before the IPU.
+- Drive an optional "powerdown" GPIO, which the discrete INT3472 may
+  provide, together with the reset GPIO.
+
+--- a/ov5675.c
++++ b/ov5675.c
+@@ -6,6 +6,7 @@
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/acpi.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+@@ -492,14 +493,28 @@
+ 	}
+ };
+ 
++static bool ovti5678_binning;
++module_param(ovti5678_binning, bool, 0444);
++MODULE_PARM_DESC(ovti5678_binning,
++		 "Expose the 2x2 binned mode on OVTI5678 RGB-IR sensors (breaks the RGB-IR mosaic)");
++
+ struct ov5675 {
+ 	struct device *dev;
+ 
+ 	struct v4l2_subdev sd;
+ 	struct media_pad pad;
+ 	struct v4l2_ctrl_handler ctrl_handler;
++	/*
++	 * Number of supported_modes[] this part may use. The OVTI5678 (an
++	 * OV5675 die with a 4x4 RGB-IR colour filter array) must not use the
++	 * 2x2 binned mode: binning averages infrared pixels into the colour
++	 * ones and destroys the mosaic. Intel lists only the full mode for it.
++	 */
++	unsigned int num_modes;
+ 	struct clk *xvclk;
+ 	struct gpio_desc *reset_gpio;
++	/* Optional, provided by the discrete INT3472 on some IPU6 laptops */
++	struct gpio_desc *powerdown_gpio;
+ 	struct regulator_bulk_data supplies[OV5675_NUM_SUPPLIES];
+ 
+ 	/* V4L2 Controls */
+@@ -973,6 +988,7 @@
+ 
+ 	clk_disable_unprepare(ov5675->xvclk);
+ 	gpiod_set_value_cansleep(ov5675->reset_gpio, 1);
++	gpiod_set_value_cansleep(ov5675->powerdown_gpio, 1);
+ 	regulator_bulk_disable(OV5675_NUM_SUPPLIES, ov5675->supplies);
+ 
+ 	return 0;
+@@ -991,6 +1007,7 @@
+ 	}
+ 
+ 	gpiod_set_value_cansleep(ov5675->reset_gpio, 1);
++	gpiod_set_value_cansleep(ov5675->powerdown_gpio, 1);
+ 
+ 	ret = regulator_bulk_enable(OV5675_NUM_SUPPLIES, ov5675->supplies);
+ 	if (ret) {
+@@ -1003,6 +1020,7 @@
+ 	 */
+ 	usleep_range(2000, 2200);
+ 
++	gpiod_set_value_cansleep(ov5675->powerdown_gpio, 0);
+ 	gpiod_set_value_cansleep(ov5675->reset_gpio, 0);
+ 
+ 	/* Worst case quiesence gap is 1.365 milliseconds @ 6MHz XVCLK
+@@ -1023,7 +1041,7 @@
+ 	s32 vblank_def, h_blank;
+ 
+ 	mode = v4l2_find_nearest_size(supported_modes,
+-				      ARRAY_SIZE(supported_modes), width,
++				      ov5675->num_modes, width,
+ 				      height, fmt->format.width,
+ 				      fmt->format.height);
+ 
+@@ -1114,7 +1132,9 @@
+ 				  struct v4l2_subdev_state *sd_state,
+ 				  struct v4l2_subdev_frame_size_enum *fse)
+ {
+-	if (fse->index >= ARRAY_SIZE(supported_modes))
++	struct ov5675 *ov5675 = to_ov5675(sd);
++
++	if (fse->index >= ov5675->num_modes)
+ 		return -EINVAL;
+ 
+ 	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
+@@ -1182,6 +1202,14 @@
+ 
+ 	ep = fwnode_graph_get_endpoint_by_id(fwnode, 0, 0,
+ 					     FWNODE_GRAPH_ENDPOINT_NEXT);
++	/*
++	 * On ACPI machines ipu-bridge creates the endpoint when the IPU probes,
++	 * which can be seconds after this i2c client appears. Wait for it
++	 * instead of failing the probe for good.
++	 */
++	if (!ep)
++		return dev_err_probe(dev, -EPROBE_DEFER,
++				     "waiting for fwnode graph endpoint\n");
+ 	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
+ 	fwnode_handle_put(ep);
+ 	if (ret)
+@@ -1210,6 +1238,14 @@
+ 		goto check_hwcfg_error;
+ 	}
+ 
++	ov5675->powerdown_gpio = devm_gpiod_get_optional(dev, "powerdown",
++							 GPIOD_OUT_HIGH);
++	if (IS_ERR(ov5675->powerdown_gpio)) {
++		ret = PTR_ERR(ov5675->powerdown_gpio);
++		dev_err(dev, "failed to get powerdown-gpios: %d\n", ret);
++		goto check_hwcfg_error;
++	}
++
+ 	for (i = 0; i < OV5675_NUM_SUPPLIES; i++)
+ 		ov5675->supplies[i].supply = ov5675_supply_names[i];
+ 
+@@ -1302,6 +1338,13 @@
+ 	}
+ 
+ 	mutex_init(&ov5675->mutex);
++	ov5675->num_modes = ARRAY_SIZE(supported_modes);
++	if (acpi_dev_hid_uid_match(ACPI_COMPANION(ov5675->dev), "OVTI5678", NULL) &&
++	    !ovti5678_binning) {
++		ov5675->num_modes = 1;
++		dev_info(ov5675->dev,
++			 "OVTI5678 is RGB-IR: only the full resolution mode is exposed\n");
++	}
+ 	ov5675->cur_mode = &supported_modes[0];
+ 	ret = ov5675_init_controls(ov5675);
+ 	if (ret) {
+@@ -1354,6 +1397,12 @@
+ #ifdef CONFIG_ACPI
+ static const struct acpi_device_id ov5675_acpi_ids[] = {
+ 	{"OVTI5675"},
++	/*
++	 * "OV5678" RGB-IR modules (Lenovo IdeaPad Duet 5 12IAU7 front camera,
++	 * Dell Latitude 7320 Detachable): the die reports chip id 0x5675 and
++	 * uses 2 lanes, a 19.2 MHz MCLK and a 450 MHz link like the OV5675.
++	 */
++	{"OVTI5678"},
+ 	{}
+ };
+ 

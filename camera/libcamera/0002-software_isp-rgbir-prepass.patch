@@ -1,0 +1,2036 @@
+software_isp: RGB-IR pre-pass for 4x4 RGB-IR sensors (OV5678 / OVTI5678)
+
+The OV5678 front camera of the Lenovo IdeaPad Duet 5 12IAU7 has a 4x4 RGB-IR
+colour filter array:  G I G I / R G B G / G I G I / B G R G.  Read as a 2x2
+Bayer mosaic, "blue" is pure infrared and "red" mixes red and blue, so all
+colours are wrong.
+
+When software_isp.rgbir.enable is set in configuration.yaml (or
+LIBCAMERA_RGBIR=1), the CPU debayer converts each frame to a half resolution
+2x2 GRBG mosaic first (IR subtracted, optional temporal denoise), and
+configures statistics and debayering for that converted frame. Output sizes are
+limited to the half resolution accordingly. GPU debayering is bypassed while
+the pre-pass is enabled.
+
+Options under software_isp.rgbir: enable, pattern (16 letters G/I/R/B, row
+major, default GIGIRGBGGIGIBGRG; LIBCAMERA_RGBIR_PATTERN overrides),
+black_level (10-bit, default 64), ir_subtract (1.0), ir_adaptive (true),
+sharpness (0.0), chroma_blur (1), threads (2), denoise (0.35, 1.0 disables),
+denoise_threshold (40).
+
+rgbir_to_bayer.*, temporal_denoise.* and thread_pool.h are by Sahan Nissanka
+(LGPL-2.1-or-later), from https://github.com/githomeserver/latitude-7320-camera
+(Dell Latitude 7320 Detachable port of the same sensor). The integration into
+the multithreaded libcamera 0.7.2 debayer is new.
+
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -13,12 +13,14 @@
+ 
+ #include <algorithm>
+ #include <stdlib.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+ 
+ #include <linux/dma-buf.h>
+ 
+ #include <libcamera/base/thread.h>
++#include <libcamera/base/utils.h>
+ 
+ #include <libcamera/formats.h>
+ 
+@@ -119,6 +121,156 @@
+ 		threads_[i] = std::make_unique<DebayerCpuThread>(this, i, enableInputMemcpy);
+ 
+ 	LOG(Debayer, Debug) << "Thread count " << threadCount;
++
++	/* RGB-IR pre-pass settings, from configuration.yaml software_isp.rgbir */
++	RgbIrSettings &rs = rgbIrSettings_;
++	rs.enabled = rgbIrRequested(configuration);
++	if (rs.enabled) {
++		const ValueNode &node = configuration.configuration()["software_isp"]["rgbir"];
++
++		std::string pattern = node["pattern"].get<std::string>("GIGIRGBGGIGIBGRG");
++		const char *envPattern = utils::secure_getenv("LIBCAMERA_RGBIR_PATTERN");
++		if (envPattern)
++			pattern = envPattern;
++
++		unsigned int n = 0;
++		unsigned int count[4] = {};
++		for (char c : pattern) {
++			RgbIrToBayer::Channel ch;
++			switch (c) {
++			case 'G':
++			case 'g':
++				ch = RgbIrToBayer::Green;
++				break;
++			case 'I':
++			case 'i':
++				ch = RgbIrToBayer::Infrared;
++				break;
++			case 'R':
++			case 'r':
++				ch = RgbIrToBayer::Red;
++				break;
++			case 'B':
++			case 'b':
++				ch = RgbIrToBayer::Blue;
++				break;
++			default:
++				/* Allow separators such as '/' or ' ' */
++				continue;
++			}
++			if (n < 16)
++				rs.pattern[n] = ch;
++			n++;
++			count[ch]++;
++		}
++		if (n != 16 || count[RgbIrToBayer::Green] != 8 ||
++		    count[RgbIrToBayer::Infrared] != 4 ||
++		    count[RgbIrToBayer::Red] != 2 || count[RgbIrToBayer::Blue] != 2) {
++			LOG(Debayer, Error)
++				<< "Invalid RGB-IR pattern \"" << pattern
++				<< "\": need 16 cells with 8 G, 4 I, 2 R and 2 B; RGB-IR disabled";
++			rs.enabled = false;
++		}
++
++		rs.blackLevel = node["black_level"].get<uint32_t>(rs.blackLevel);
++		rs.irSubtract = node["ir_subtract"].get<double>(rs.irSubtract);
++		rs.irAdaptive = node["ir_adaptive"].get<bool>(rs.irAdaptive);
++		rs.sharpness = node["sharpness"].get<double>(rs.sharpness);
++		rs.chromaBlur = node["chroma_blur"].get<uint32_t>(rs.chromaBlur);
++		rs.threads = std::clamp<unsigned int>(node["threads"].get<uint32_t>(rs.threads), 1, 8);
++		rs.denoise = node["denoise"].get<double>(rs.denoise);
++		rs.denoiseThreshold = node["denoise_threshold"].get<uint32_t>(rs.denoiseThreshold);
++
++		if (rs.enabled)
++			LOG(Debayer, Info)
++				<< "RGB-IR pre-pass enabled: pattern " << pattern
++				<< ", black level " << rs.blackLevel
++				<< ", IR subtract " << rs.irSubtract
++				<< ", denoise " << rs.denoise;
++	}
++}
++
++/**
++ * \brief Check whether the RGB-IR pre-pass is requested
++ * \param[in] configuration The global configuration
++ *
++ * The pre-pass is enabled by software_isp.rgbir.enable in the configuration
++ * file, or by the LIBCAMERA_RGBIR environment variable ("0" disables it).
++ *
++ * \return True if RGB-IR processing is requested
++ */
++bool DebayerCpu::rgbIrRequested(const GlobalConfiguration &configuration)
++{
++	bool enabled = configuration.option<bool>({ "software_isp", "rgbir", "enable" }).value_or(false);
++	const char *env = utils::secure_getenv("LIBCAMERA_RGBIR");
++	if (env)
++		enabled = strcmp(env, "0") != 0;
++	return enabled;
++}
++
++/*
++ * The pre-pass handles 10-bit RAW, unpacked or CSI-2 packed, whose dimensions
++ * are a whole number of 4x4 cells.
++ */
++bool DebayerCpu::rgbIrApplies(PixelFormat inputFormat, const Size &inputSize) const
++{
++	if (!rgbIrSettings_.enabled)
++		return false;
++
++	BayerFormat bayer = BayerFormat::fromPixelFormat(inputFormat);
++	if (bayer.bitDepth != 10 || !isStandardBayerOrder(bayer.order))
++		return false;
++	if (bayer.packing != BayerFormat::Packing::None &&
++	    bayer.packing != BayerFormat::Packing::CSI2)
++		return false;
++
++	return inputSize.width % 4 == 0 && inputSize.height % 4 == 0 &&
++	       inputSize.width >= 64 && inputSize.height >= 64;
++}
++
++/*
++ * Convert one frame from the 4x4 RGB-IR mosaic to half resolution GRBG, and
++ * return the buffer the debayer threads should read instead of the input.
++ */
++const uint8_t *DebayerCpu::rgbIrConvert(const uint8_t *src)
++{
++	const unsigned int width = rgbIrInputSize_.width;
++	const unsigned int height = rgbIrInputSize_.height;
++	const unsigned int halfW = width / 2;
++	unsigned int stride = rgbIrInputStride_;
++
++	if (rgbIrPacked_) {
++		/* Unpack CSI-2 10-bit, 4 pixels in 5 bytes, only the rows needed */
++		const unsigned int y0 = (rgbIrRow0_ * 2) & ~3u;
++		const unsigned int y1 = std::min(height, (rgbIrRow1_ * 2 + 3) & ~3u);
++		for (unsigned int y = y0; y < y1; y++) {
++			const uint8_t *s = src + y * stride;
++			uint16_t *d = rgbIrUnpacked_.data() + static_cast<size_t>(y) * width;
++			for (unsigned int x = 0; x < width; x += 4, s += 5, d += 4) {
++				d[0] = (s[0] << 2) | (s[4] & 0x03);
++				d[1] = (s[1] << 2) | ((s[4] >> 2) & 0x03);
++				d[2] = (s[2] << 2) | ((s[4] >> 4) & 0x03);
++				d[3] = (s[3] << 2) | ((s[4] >> 6) & 0x03);
++			}
++		}
++		src = reinterpret_cast<const uint8_t *>(rgbIrUnpacked_.data());
++		stride = width * 2;
++	}
++
++	rgbIr_->convertSharp(src, width, height, stride, rgbIrOut_.data(),
++			     halfW * 2, RgbIrToBayer::Order::GRBG, nullptr);
++
++	if (rgbIrSettings_.denoise < 1.0f && rgbIrRow1_ > rgbIrRow0_) {
++		const size_t off = static_cast<size_t>(rgbIrRow0_) * halfW;
++		const size_t cnt = static_cast<size_t>(rgbIrRow1_ - rgbIrRow0_) * halfW;
++
++		rgbIrDenoise_.setGeometry(halfW, rgbIrRow1_ - rgbIrRow0_);
++		rgbIrDenoise_.setGainMap(nullptr, 0, 0, 0, halfW, height / 2,
++					 rgbIrRow0_);
++		rgbIrDenoise_.apply(rgbIrOut_.data() + off, cnt);
++	}
++
++	return reinterpret_cast<const uint8_t *>(rgbIrOut_.data());
+ }
+ 
+ DebayerCpu::~DebayerCpu() = default;
+@@ -643,10 +795,51 @@
+ 			  const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 			  bool ccmEnabled)
+ {
+-	if (getInputConfig(inputCfg.pixelFormat, inputConfig_) != 0)
++	/*
++	 * With the RGB-IR pre-pass, everything below sees the converted half
++	 * resolution unpacked GRBG frame instead of the sensor output.
++	 */
++	StreamConfiguration rgbIrCfg = inputCfg;
++	rgbIr_.reset();
++	if (rgbIrApplies(inputCfg.pixelFormat, inputCfg.size)) {
++		const RgbIrSettings &rs = rgbIrSettings_;
++		BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
++
++		rgbIrPacked_ = bayer.packing == BayerFormat::Packing::CSI2;
++		rgbIrInputSize_ = inputCfg.size;
++		rgbIrInputStride_ = inputCfg.stride;
++
++		rgbIrCfg.pixelFormat = formats::SGRBG10;
++		rgbIrCfg.size = Size(inputCfg.size.width / 2, inputCfg.size.height / 2);
++		rgbIrCfg.stride = rgbIrCfg.size.width * 2;
++
++		rgbIr_ = std::make_unique<RgbIrToBayer>(rs.pattern, rs.blackLevel, 10);
++		rgbIr_->setIrSubtract(rs.irSubtract);
++		rgbIr_->setIrAdaptive(rs.irAdaptive);
++		rgbIr_->setSharpness(rs.sharpness);
++		rgbIr_->setChromaBlur(rs.chromaBlur);
++		rgbIr_->setThreads(rs.threads);
++		rgbIrDenoise_.reset();
++		rgbIrDenoise_.configure(rs.denoise, rs.denoiseThreshold);
++
++		rgbIrOut_.assign(static_cast<size_t>(rgbIrCfg.size.width) *
++					 rgbIrCfg.size.height,
++				 0);
++		if (rgbIrPacked_)
++			rgbIrUnpacked_.assign(static_cast<size_t>(inputCfg.size.width) *
++						      inputCfg.size.height,
++					      0);
++
++		LOG(Debayer, Info)
++			<< "RGB-IR: " << inputCfg.pixelFormat << " " << inputCfg.size
++			<< " converted to SGRBG10 " << rgbIrCfg.size;
++	}
++	const StreamConfiguration &srcCfg = rgbIr_ ? rgbIrCfg : inputCfg;
++
++	if (getInputConfig(srcCfg.pixelFormat, inputConfig_) != 0)
+ 		return -EINVAL;
+ 
+-	if (stats_->configure(inputCfg, threads_.size()) != 0)
++	if (stats_->configure(srcCfg, threads_.size()) != 0)
+ 		return -EINVAL;
+ 
+ 	const Size &statsPatternSize = stats_->patternSize();
+@@ -654,11 +847,11 @@
+ 	    inputConfig_.patternSize.height != statsPatternSize.height) {
+ 		LOG(Debayer, Error)
+ 			<< "mismatching stats and debayer pattern sizes for "
+-			<< inputCfg.pixelFormat.toString();
++			<< srcCfg.pixelFormat.toString();
+ 		return -EINVAL;
+ 	}
+ 
+-	inputConfig_.stride = inputCfg.stride;
++	inputConfig_.stride = srcCfg.stride;
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -668,7 +861,7 @@
+ 	}
+ 
+ 	const StreamConfiguration &outputCfg = outputCfgs[0];
+-	SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
++	SizeRange outSizeRange = sizesFor(srcCfg.pixelFormat, srcCfg.size);
+ 	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
+ 		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
+ 
+@@ -680,7 +873,7 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	int ret = setDebayerFunctions(inputCfg.pixelFormat,
++	int ret = setDebayerFunctions(srcCfg.pixelFormat,
+ 				      outputCfg.pixelFormat,
+ 				      ccmEnabled);
+ 	if (ret != 0)
+@@ -696,13 +889,25 @@
+ 	 */
+ 	params_.gamma = 1.0;
+ 
+-	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
++	window_.x = ((srcCfg.size.width - outputCfg.size.width) / 2) &
+ 		    ~(inputConfig_.patternSize.width - 1);
+-	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
++	window_.y = ((srcCfg.size.height - outputCfg.size.height) / 2) &
+ 		    ~(inputConfig_.patternSize.height - 1);
+ 	window_.width = outputCfg.size.width;
+ 	window_.height = outputCfg.size.height;
+ 
++	if (rgbIr_) {
++		/*
++		 * Only the window is debayered, so only convert (and denoise)
++		 * those rows, plus a margin for the debayer's interpolation.
++		 */
++		const int margin = 2;
++		rgbIrRow0_ = window_.y > margin ? window_.y - margin : 0;
++		rgbIrRow1_ = std::min<unsigned int>(srcCfg.size.height,
++						    window_.y + window_.height + margin);
++		rgbIr_->setActiveRows(rgbIrRow0_, rgbIrRow1_);
++	}
++
+ 	/*
+ 	 * Set the stats window to the whole processed window. Its coordinates are
+ 	 * relative to the debayered area since debayering passes only the part of
+@@ -1095,10 +1300,14 @@
+ 	workPending_ = (1 << threads_.size()) - 1;
+ 	workPendingMutex_.unlock();
+ 
++	const uint8_t *src = in.planes()[0].data();
++	if (rgbIr_)
++		src = rgbIrConvert(src);
++
+ 	for (auto &thread : threads_)
+ 		thread->invokeMethod(&DebayerCpuThread::process,
+ 				     ConnectionTypeQueued, frame,
+-				     in.planes()[0].data(), out.planes()[0].data());
++				     src, out.planes()[0].data());
+ 
+ 	{
+ 		MutexLocker locker(workPendingMutex_);
+@@ -1143,6 +1352,15 @@
+ 
+ SizeRange DebayerCpu::sizes(PixelFormat inputFormat, const Size &inputSize)
+ {
++	if (rgbIrApplies(inputFormat, inputSize))
++		return sizesFor(formats::SGRBG10,
++				Size(inputSize.width / 2, inputSize.height / 2));
++
++	return sizesFor(inputFormat, inputSize);
++}
++
++SizeRange DebayerCpu::sizesFor(PixelFormat inputFormat, const Size &inputSize)
++{
+ 	Size patternSize = this->patternSize(inputFormat);
+ 	unsigned int borderHeight = patternSize.height;
+ 
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -25,16 +25,21 @@
+ #include "libcamera/internal/software_isp/swstats_cpu.h"
+ 
+ #include "debayer.h"
++#include "rgbir_to_bayer.h"
++#include "temporal_denoise.h"
+ 
+ namespace libcamera {
+ 
+ class DebayerCpuThread;
++class GlobalConfiguration;
+ class DebayerCpu : public Debayer
+ {
+ public:
+ 	DebayerCpu(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm);
+ 	~DebayerCpu();
+ 
++	static bool rgbIrRequested(const GlobalConfiguration &configuration);
++
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 		      bool ccmEnabled) override;
+@@ -165,6 +170,40 @@
+ 	Mutex workPendingMutex_;
+ 	ConditionVariable workPendingCv_;
+ 	std::vector<std::unique_ptr<DebayerCpuThread>> threads_;
++
++	/*
++	 * RGB-IR pre-pass. Sensors with a 4x4 RGB-IR colour filter array (the
++	 * OV5678 / OVTI5678) are converted to a half resolution 2x2 GRBG
++	 * mosaic before debayering, so statistics, AWB, CCM and the debayer
++	 * itself work on a valid Bayer image. See rgbir_to_bayer.h.
++	 */
++	struct RgbIrSettings {
++		bool enabled = false;
++		RgbIrToBayer::Channel pattern[16];
++		unsigned int blackLevel = 64;
++		float irSubtract = 1.0f;
++		bool irAdaptive = true;
++		float sharpness = 0.0f;
++		unsigned int chromaBlur = 1;
++		unsigned int threads = 2;
++		float denoise = 0.35f;
++		unsigned int denoiseThreshold = 40;
++	};
++
++	bool rgbIrApplies(PixelFormat inputFormat, const Size &inputSize) const;
++	SizeRange sizesFor(PixelFormat inputFormat, const Size &inputSize);
++	const uint8_t *rgbIrConvert(const uint8_t *src);
++
++	RgbIrSettings rgbIrSettings_;
++	std::unique_ptr<RgbIrToBayer> rgbIr_;
++	TemporalDenoise rgbIrDenoise_;
++	std::vector<uint16_t> rgbIrUnpacked_;
++	std::vector<uint16_t> rgbIrOut_;
++	Size rgbIrInputSize_;
++	unsigned int rgbIrInputStride_ = 0;
++	bool rgbIrPacked_ = false;
++	unsigned int rgbIrRow0_ = 0;
++	unsigned int rgbIrRow1_ = 0;
+ };
+ 
+ } /* namespace libcamera */
+--- a/src/libcamera/software_isp/meson.build
++++ b/src/libcamera/software_isp/meson.build
+@@ -23,6 +23,8 @@
+     'benchmark.cpp',
+     'debayer.cpp',
+     'debayer_cpu.cpp',
++    'rgbir_to_bayer.cpp',
++    'temporal_denoise.cpp',
+     'software_isp.cpp',
+     'swstats_cpu.cpp',
+ ])
+--- a/src/libcamera/software_isp/rgbir_to_bayer.cpp
++++ b/src/libcamera/software_isp/rgbir_to_bayer.cpp
+@@ -0,0 +1,520 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2026, Sahan Nissanka
++ *
++ * RGB-IR mosaic to Bayer conversion for libcamera's software ISP.
++ */
++
++#include "rgbir_to_bayer.h"
++
++#include <algorithm>
++#include <cmath>
++#include <errno.h>
++#include <string.h>
++
++namespace libcamera {
++
++RgbIrToBayer::RgbIrToBayer(const Channel pattern[16], uint16_t blackLevel,
++			   unsigned int bitDepth)
++	: blackLevel_(blackLevel),
++	  maxValue_(static_cast<uint16_t>((1u << bitDepth) - 1))
++{
++	memset(counts_, 0, sizeof(counts_));
++	memset(positions_, 0, sizeof(positions_));
++
++	irSubTable_.resize((size_t)maxValue_ + 1, 0);
++
++	for (uint8_t i = 0; i < 16; i++) {
++		Channel c = pattern[i];
++		/*
++		 * Eight is the most any channel can occupy in a 4x4 cell that
++		 * also contains three others; green hits exactly that.
++		 */
++		if (counts_[c] < 8)
++			positions_[c][counts_[c]++] = i;
++	}
++}
++
++namespace {
++
++/*
++ * Bilinear sample of a gain map. The map is far coarser than the image - 63x47
++ * against 648x486 here - so nearest-neighbour would put visible steps in flat
++ * areas, which is exactly where shading correction is most noticeable.
++ */
++inline uint32_t sampleGain(const uint16_t *map, unsigned int mw, unsigned int mh,
++			   unsigned int x, unsigned int cols,
++			   unsigned int y, unsigned int rows)
++{
++	if (cols < 2 || rows < 2)
++		return map[0];
++
++	unsigned int gx16 = x * (mw - 1) * 16 / (cols - 1);
++	unsigned int gy16 = y * (mh - 1) * 16 / (rows - 1);
++	unsigned int x0 = gx16 >> 4, y0 = gy16 >> 4;
++	unsigned int fx = gx16 & 15, fy = gy16 & 15;
++	unsigned int x1 = x0 + 1 < mw ? x0 + 1 : x0;
++	unsigned int y1 = y0 + 1 < mh ? y0 + 1 : y0;
++
++	uint32_t a = map[y0 * mw + x0], b = map[y0 * mw + x1];
++	uint32_t c = map[y1 * mw + x0], d = map[y1 * mw + x1];
++	uint32_t top = a * (16 - fx) + b * fx;
++	uint32_t bot = c * (16 - fx) + d * fx;
++	return (top * (16 - fy) + bot * fy) >> 8;
++}
++
++} /* namespace */
++
++/*
++ * Per-frame IR statistics, gathered on a 1-in-16 lattice of cells during the
++ * conversion that is already reading them, and consumed by the next frame.
++ *
++ * Noise is estimated from the difference between the two IR samples sharing a
++ * row of a cell. They sit two pixels apart, so they see very nearly the same
++ * scene and differ only by noise except across an edge. The MEDIAN of those
++ * differences is taken, not the mean: an edge or a texture inflates a mean
++ * without bound, while moving a median takes more than half the sampled cells.
++ * For X and Y independent and normal with the same sigma, median|X - Y| is
++ * 0.954 * sigma, hence the reciprocal applied below.
++ */
++int32_t RgbIrToBayer::irRolloff(int32_t d, int32_t cellMax) const
++{
++	const int32_t full = (int32_t)maxValue_ - (int32_t)blackLevel_;
++	/*
++	 * 85% of full scale. Sensor response is already bending by then, so the
++	 * IR-to-colour ratio the subtraction relies on is no longer the ratio
++	 * that was calibrated. Below the knee nothing changes at all.
++	 */
++	const int32_t knee = full * 85 / 100;
++
++	if (cellMax <= knee)
++		return d;
++	if (cellMax >= full || knee >= full)
++		return 0;
++	return (int32_t)((int64_t)d * (full - cellMax) / (full - knee));
++}
++
++void RgbIrToBayer::irStatsReset() const
++{
++	memset(irDiffHist_, 0, sizeof(irDiffHist_));
++	irSum_ = 0;
++	irSamples_ = 0;
++	irDiffCount_ = 0;
++}
++
++void RgbIrToBayer::irStatsAccumulate(const int32_t cell[16], IrStats &stats) const
++{
++	const uint8_t n = counts_[Infrared];
++	if (n < 2)
++		return;
++
++	/*
++	 * Skip clipped cells outright. A saturated IR sample reports neither
++	 * its level nor its noise - both are whatever the clamp left behind -
++	 * and including them would drag the median toward zero and the mean
++	 * toward full scale, pushing k up exactly where it should not be.
++	 */
++	const int32_t clip = (int32_t)maxValue_ - (int32_t)blackLevel_;
++	for (uint8_t k = 0; k < n; k++)
++		if (cell[positions_[Infrared][k]] >= clip)
++			return;
++
++	/*
++	 * Signed, and negatives are kept. Once IR is down to a few counts a
++	 * large share of samples fall below black, and dropping them turns the
++	 * mean into E[max(X, 0)] - which for the measured dark-room case of 3
++	 * counts under 5.2 reads 3.9 instead of 3.0 and holds k up at 0.72
++	 * where the algebra calls for 0.50. Precisely the regime this exists
++	 * for, so the bias has to go rather than be tolerated.
++	 */
++	for (uint8_t k = 0; k < n; k++)
++		stats.sum += cell[positions_[Infrared][k]];
++	stats.samples += n;
++
++	/*
++	 * Pair k with k+1. positions_ is filled in raster order, so an even k
++	 * is the left IR sample of a cell row and k+1 its right neighbour.
++	 */
++	for (uint8_t k = 0; k + 1 < n; k += 2) {
++		int32_t d = cell[positions_[Infrared][k]] -
++			    cell[positions_[Infrared][k + 1]];
++		if (d < 0)
++			d = -d;
++		stats.diffHist[d < (int32_t)kIrHistBins ? d : kIrHistBins - 1]++;
++		stats.diffCount++;
++	}
++}
++
++void RgbIrToBayer::irStatsMerge(const IrStats &stats) const
++{
++	irSum_ += stats.sum;
++	irSamples_ += stats.samples;
++	irDiffCount_ += stats.diffCount;
++	for (unsigned int i = 0; i < kIrHistBins; i++)
++		irDiffHist_[i] += stats.diffHist[i];
++}
++
++void RgbIrToBayer::irBuildTable() const
++{
++	if (irSubTable_.empty())
++		return;
++
++	/*
++	 * Without a noise estimate - the first frame, or adaptive disabled -
++	 * the table is just the tuned coefficient applied straight.
++	 */
++	const float s2 = irAdaptive_ ? irSigmaCell_ * irSigmaCell_ : 0.0f;
++	for (size_t ir = 0; ir < irSubTable_.size(); ir++) {
++		const float i = (float)ir;
++		const float shrink = s2 > 0.0f ? (i * i) / (i * i + s2) : 1.0f;
++		irSubTable_[ir] = (int32_t)(irSubtract_ * shrink * i);
++	}
++}
++
++void RgbIrToBayer::irStatsFinish() const
++{
++	if (!irAdaptive_) {
++		if (irEffective_ != irSubtract_ || irSigmaCell_ != 0.0f) {
++			irEffective_ = irSubtract_;
++			irSigmaCell_ = 0.0f;
++			irBuildTable();
++		}
++		return;
++	}
++
++	/* No usable statistics: hold, rather than swing to an extreme. */
++	if (!irSamples_ || !irDiffCount_)
++		return;
++
++	uint32_t run = 0, med = 0;
++	const uint32_t target = irDiffCount_ / 2;
++	for (unsigned int i = 0; i < kIrHistBins; i++) {
++		run += irDiffHist_[i];
++		if (run > target) {
++			med = i;
++			break;
++		}
++	}
++
++	/*
++	 * A median of zero means the IR plane is quantised flat - the scene is
++	 * black, or every sampled cell clipped. The SNR is meaningless either
++	 * way, so hold.
++	 */
++	if (!med)
++		return;
++
++	/*
++	 * Per-pixel sigma from the median absolute difference, then the noise
++	 * on a CELL average, which is what the shrinkage is applied to.
++	 */
++	const float sigma = 1.048f * (float)med;
++	const uint8_t n = counts_[Infrared];
++	const float sigmaCell = n > 1 ? sigma / std::sqrt((float)n) : sigma;
++
++	/*
++	 * Ramp rather than step. A cut in the room lights moves the curve a
++	 * long way, and applied in one frame that reads as the colour popping;
++	 * an eighth per frame settles in about a fifth of a second, well under
++	 * the time the auto-exposure itself takes.
++	 */
++	if (irSigmaCell_ <= 0.0f)
++		irSigmaCell_ = sigmaCell;
++	else
++		irSigmaCell_ += (sigmaCell - irSigmaCell_) / 8.0f;
++
++	/* Summary for the log: the coefficient at the frame's mean IR level. */
++	const float mean = (float)irSum_ / (float)irSamples_;
++	const float I = mean > 0.0f ? mean : 0.0f;
++	irEffective_ = irSubtract_ * (I * I) /
++		       (I * I + irSigmaCell_ * irSigmaCell_);
++
++	irBuildTable();
++}
++
++void RgbIrToBayer::cellValuesSharp(const uint8_t *lines[4], unsigned int cx,
++				   unsigned int cols, unsigned int cy,
++				   unsigned int rows, const ShadingMap *shading,
++				   uint16_t G[4], uint16_t &R, uint16_t &B,
++				   IrStats &stats) const
++{
++	int32_t cell[16];
++	int32_t cellMax = 0;
++	for (unsigned int dy = 0; dy < 4; dy++) {
++		const uint8_t *p = lines[dy] + (cx * 4) * 2;
++		for (unsigned int dx = 0; dx < 4; dx++) {
++			int32_t v = p[0] | (p[1] << 8);
++			v -= blackLevel_;
++			cell[dy * 4 + dx] = v;
++			if (v > cellMax)
++				cellMax = v;
++			p += 2;
++		}
++	}
++
++	int32_t sum[4] = { 0, 0, 0, 0 };
++	for (uint8_t c = 0; c < 4; c++)
++		for (uint8_t k = 0; k < counts_[c]; k++)
++			sum[c] += cell[positions_[c][k]];
++
++	int32_t r = counts_[Red] ? sum[Red] / counts_[Red] : 0;
++	int32_t b = counts_[Blue] ? sum[Blue] / counts_[Blue] : 0;
++
++	/* One cell in sixteen feeds the adaptive coefficient. */
++	if (irAdaptive_ && irSubtract_ > 0.0f && !(cx & 3) && !(cy & 3))
++		irStatsAccumulate(cell, stats);
++
++	/*
++	 * Green per 2x2 quadrant. Derived from positions_ rather than assumed,
++	 * so a differently-phased 4x4 pattern still works. A quadrant with no
++	 * green falls back to the cell mean instead of emitting a hole.
++	 */
++	const int32_t gCell = counts_[Green] ? sum[Green] / counts_[Green] : 0;
++	int32_t g[4];
++	for (unsigned int q = 0; q < 4; q++) {
++		const unsigned int qy = q >> 1, qx = q & 1;
++		int32_t acc = 0;
++		unsigned int n = 0;
++		for (uint8_t k = 0; k < counts_[Green]; k++) {
++			const uint8_t pos = positions_[Green][k];
++			if ((pos >> 2) / 2 == qy && (pos & 3) / 2 == qx) {
++				acc += cell[pos];
++				n++;
++			}
++		}
++		const int32_t gq = n ? acc / static_cast<int32_t>(n) : gCell;
++		/*
++		 * Blend toward the cell mean. The quadrant mean carries the
++		 * detail and the cell mean carries the lower noise, so this
++		 * slides between them rather than forcing a choice.
++		 */
++		g[q] = gCell + (int32_t)(sharpness_ * (float)(gq - gCell));
++	}
++
++	/*
++	 * Optional infrared subtraction; see setIrSubtract(). Values are still
++	 * black-level-relative at this point, which is what makes a plain
++	 * subtraction the correct operation.
++	 */
++	if (irSubtract_ > 0.0f && counts_[Infrared]) {
++		const int32_t ir = sum[Infrared] / counts_[Infrared];
++		/*
++		 * Faded out near saturation - the raw MAX of the cell, not the
++		 * channel averages, because one clipped sample among eight is
++		 * already enough to make the arithmetic wrong.
++		 */
++		const int32_t d = irRolloff(irSubtractFor(ir), cellMax);
++		for (unsigned int q = 0; q < 4; q++)
++			g[q] -= d;
++		r -= d;
++		b -= d;
++	}
++
++	if (shading) {
++		const ShadingMap &s = *shading;
++		const uint32_t one = s.one ? s.one : 1;
++		if (s.gains[Green]) {
++			const uint32_t gain = sampleGain(s.gains[Green], s.width, s.height, cx, cols, cy, rows);
++			for (unsigned int q = 0; q < 4; q++)
++				g[q] = (int32_t)((int64_t)g[q] * gain / one);
++		}
++		if (s.gains[Red])
++			r = (int32_t)((int64_t)r * sampleGain(s.gains[Red], s.width, s.height, cx, cols, cy, rows) / one);
++		if (s.gains[Blue])
++			b = (int32_t)((int64_t)b * sampleGain(s.gains[Blue], s.width, s.height, cx, cols, cy, rows) / one);
++	}
++
++	const int32_t maxVal = maxValue_;
++	auto clamp = [maxVal](int32_t v) -> uint16_t {
++		if (v < 0)
++			return 0;
++		return v > maxVal ? (uint16_t)maxVal : (uint16_t)v;
++	};
++
++	for (unsigned int q = 0; q < 4; q++)
++		G[q] = clamp(g[q] + blackLevel_);
++	R = clamp(r + blackLevel_);
++	B = clamp(b + blackLevel_);
++}
++
++void RgbIrToBayer::convertBand(const uint8_t *src, unsigned int srcStride,
++			       uint16_t *dst, unsigned int dstPitch,
++			       unsigned int cols, unsigned int rows,
++			       unsigned int cyBegin, unsigned int cyEnd,
++			       Order order, const ShadingMap *shading,
++			       bool blurChroma, IrStats &stats) const
++{
++	for (unsigned int cy = cyBegin; cy < cyEnd; cy++) {
++		const uint8_t *lines[4];
++		for (unsigned int i = 0; i < 4; i++)
++			lines[i] = src + (cy * 4 + i) * srcStride;
++
++		uint16_t *out0 = dst + (cy * 2) * dstPitch;
++		uint16_t *out1 = out0 + dstPitch;
++
++		for (unsigned int cx = 0; cx < cols; cx++) {
++			uint16_t G[4], R, B;
++			cellValuesSharp(lines, cx, cols, cy, rows, shading, G, R, B,
++					stats);
++
++			/*
++			 * The quad's green slots sit at its top-left and
++			 * bottom-right, which is exactly where the cell's
++			 * top-left and bottom-right quadrants are. The other
++			 * two quadrant greens have no slot in a 2x2 Bayer quad
++			 * and are necessarily dropped.
++			 */
++			out0[cx * 2 + 0] = G[0];
++			out1[cx * 2 + 1] = G[3];
++
++			if (blurChroma) {
++				chromaR_[(size_t)cy * cols + cx] = R;
++				chromaB_[(size_t)cy * cols + cx] = B;
++			} else {
++				const uint16_t t1 = order == Order::GRBG ? R : B;
++				const uint16_t b0 = order == Order::GRBG ? B : R;
++				out0[cx * 2 + 1] = t1;
++				out1[cx * 2 + 0] = b0;
++			}
++		}
++	}
++}
++
++void RgbIrToBayer::blurBand(uint16_t *dst, unsigned int dstPitch,
++			    unsigned int cols, unsigned int cyBegin,
++			    unsigned int cyEnd, unsigned int cyLow,
++			    unsigned int cyHigh, Order order) const
++{
++	/*
++	 * Box average over a (2r+1)^2 cell neighbourhood, clamped to the
++	 * converted band so it never reads rows this frame did not fill.
++	 *
++	 * cyLow/cyHigh are the whole converted band, not this thread's slice.
++	 * Clamping to the slice instead would make every band edge behave like
++	 * a frame edge and leave a seam across the picture at each one.
++	 */
++	const int r = (int)chromaBlur_;
++	for (unsigned int cy = cyBegin; cy < cyEnd; cy++) {
++		uint16_t *out0 = dst + (cy * 2) * dstPitch;
++		uint16_t *out1 = out0 + dstPitch;
++		const int y0 = std::max((int)cyLow, (int)cy - r);
++		const int y1 = std::min((int)cyHigh - 1, (int)cy + r);
++
++		for (unsigned int cx = 0; cx < cols; cx++) {
++			const int x0 = std::max(0, (int)cx - r);
++			const int x1 = std::min((int)cols - 1, (int)cx + r);
++			uint32_t sr = 0, sb = 0;
++			unsigned int n = 0;
++			for (int y = y0; y <= y1; y++) {
++				const size_t row = (size_t)y * cols;
++				for (int x = x0; x <= x1; x++) {
++					sr += chromaR_[row + x];
++					sb += chromaB_[row + x];
++					n++;
++				}
++			}
++			const uint16_t R = (uint16_t)(sr / n);
++			const uint16_t B = (uint16_t)(sb / n);
++			const uint16_t t1 = order == Order::GRBG ? R : B;
++			const uint16_t b0 = order == Order::GRBG ? B : R;
++			out0[cx * 2 + 1] = t1;
++			out1[cx * 2 + 0] = b0;
++		}
++	}
++}
++
++int RgbIrToBayer::convertSharp(const uint8_t *src, unsigned int srcWidth,
++			       unsigned int srcHeight, unsigned int srcStride,
++			       uint16_t *dst, unsigned int dstStride,
++			       Order order, const ShadingMap *shading) const
++{
++	if (srcWidth % 4 || srcHeight % 4)
++		return -EINVAL;
++
++	const unsigned int cols = srcWidth / 4;
++	const unsigned int rows = srcHeight / 4;
++	const unsigned int dstPitch = dstStride / 2;
++
++	irStatsReset();
++
++	/*
++	 * Each cell row produces output rows 2*cy and 2*cy+1, so converting
++	 * output rows [activeY0_, activeY1_) means cell rows [y0/2, (y1-1)/2].
++	 * Shading and the IR average are per-cell and do not depend on
++	 * neighbouring cells, so skipping rows changes nothing in the rows that
++	 * are kept.
++	 */
++	unsigned int cy0 = 0, cy1 = rows;
++	if (activeY1_ > activeY0_) {
++		cy0 = activeY0_ / 2;
++		cy1 = std::min(rows, (activeY1_ + 1) / 2 + 1);
++	}
++
++	/*
++	 * Green is written as it is computed; red and blue are buffered so they
++	 * can be smoothed across neighbouring cells first. Chroma carries most
++	 * of the visible noise here - on a flat patch, luma sd 5.64 against Cr
++	 * 10.03 - because red occupies 2 of 16 mosaic positions and the colour
++	 * matrix then amplifies that row 1.90x. Blurring it costs almost nothing
++	 * real, since one red value already covers a 4x4 block of sensor pixels.
++	 */
++	const bool blurChroma = chromaBlur_ > 0;
++	if (blurChroma) {
++		chromaR_.assign((size_t)cols * rows, 0);
++		chromaB_.assign((size_t)cols * rows, 0);
++	}
++
++	/*
++	 * One band per thread, split by cell row. Equal sized rather than work
++	 * stealing: every cell costs the same here, so the bands finish
++	 * together and a scheduler would only add synchronisation.
++	 */
++	const unsigned int active = cy1 > cy0 ? cy1 - cy0 : 0;
++	unsigned int bands = pool_ ? pool_->size() : 1;
++	if (bands > active)
++		bands = active ? active : 1;
++
++	std::vector<IrStats> stats(bands);
++	auto bandRange = [&](unsigned int b, unsigned int &begin, unsigned int &end) {
++		begin = cy0 + active * b / bands;
++		end = cy0 + active * (b + 1) / bands;
++	};
++
++	auto pass1 = [&](unsigned int b) {
++		unsigned int begin, end;
++		bandRange(b, begin, end);
++		convertBand(src, srcStride, dst, dstPitch, cols, rows,
++			    begin, end, order, shading, blurChroma, stats[b]);
++	};
++
++	if (pool_ && bands > 1)
++		pool_->run(bands, pass1);
++	else
++		pass1(0);
++
++	for (const IrStats &st : stats)
++		irStatsMerge(st);
++
++	if (blurChroma) {
++		/*
++		 * Separate pass, and therefore after a barrier: the box average
++		 * reads cell rows this thread did not write.
++		 */
++		auto pass2 = [&](unsigned int b) {
++			unsigned int begin, end;
++			bandRange(b, begin, end);
++			blurBand(dst, dstPitch, cols, begin, end, cy0, cy1, order);
++		};
++
++		if (pool_ && bands > 1)
++			pool_->run(bands, pass2);
++		else
++			pass2(0);
++	}
++
++	irStatsFinish();
++
++	return 0;
++}
++
++} /* namespace libcamera */
+--- a/src/libcamera/software_isp/rgbir_to_bayer.h
++++ b/src/libcamera/software_isp/rgbir_to_bayer.h
+@@ -0,0 +1,429 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2026, Sahan Nissanka
++ *
++ * RGB-IR mosaic to Bayer conversion for libcamera's software ISP.
++ */
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <memory>
++#include <vector>
++
++#include "thread_pool.h"
++
++namespace libcamera {
++
++/**
++ * \brief Convert a 4x4 RGB-IR mosaic to a half-resolution Bayer image
++ *
++ * Some sensors - the OV5678 on the Dell Latitude 7320 Detachable among them -
++ * use a 4x4 colour filter array with one infrared pixel in four:
++ *
++ *     G I G I
++ *     R G B G
++ *     G I G I
++ *     B G R G
++ *
++ * The software ISP handles 2x2 mosaics only. Read as a 2x2 Bayer, the IR
++ * pixels are mistaken for one colour channel and the red and blue pixels are
++ * averaged into another, which destroys colour rather than merely degrading
++ * it.
++ *
++ * Rather than teach the whole ISP a new mosaic, this converts to Bayer up
++ * front, as Intel's own IPU6 hardware does in its "x2b_rgbir" block, after
++ * which the existing debayer, statistics, AWB and CCM all work unmodified.
++ *
++ * The output is half the input dimensions, and that ratio is not a
++ * compromise: a 4x4 RGB-IR cell holds exactly two red and two blue pixels,
++ * and a 2x2 Bayer cell at half resolution needs exactly one of each. Chroma
++ * maps across with nothing discarded - RGB-IR chroma density at half
++ * resolution *is* Bayer density. Green averages four into one, the same
++ * reduction the sensor's own binned mode performs, except that binning
++ * averages IR in with colour and this does not.
++ *
++ * The IR pixels are dropped. Subtracting IR from the colour channels needs a
++ * per-illuminant model and is left to a later change; on this hardware under
++ * LED lighting the measured IR/G ratio is about 0.10, so the correction is
++ * second order. Under tungsten it would not be.
++ */
++class RgbIrToBayer
++{
++public:
++	/**
++	 * \brief Bayer order of the generated output
++	 *
++	 * Must match what the consumer was configured for. Getting this wrong
++	 * transposes red and blue, which is the exact fault this conversion
++	 * exists to remove, so it is explicit rather than defaulted.
++	 */
++	enum class Order {
++		GRBG,   /* G R / B G */
++		GBRG,   /* G B / R G */
++	};
++
++	/** \brief Which channel sits at each position of the 4x4 cell */
++	enum Channel : uint8_t {
++		Green = 0,
++		Infrared = 1,
++		Red = 2,
++		Blue = 3,
++	};
++
++	/**
++	 * \brief Per-channel spatial gain map, e.g. lens shading
++	 *
++	 * Gains are applied before the mosaic is collapsed, which is the only
++	 * point at which each pixel's channel is still known. Indexed by
++	 * Channel. A null \a gains disables correction.
++	 *
++	 * Values are fixed point with \a one representing unity, matching the
++	 * convention of the tuning data they typically come from.
++	 */
++	struct ShadingMap {
++		const uint16_t *gains[4];
++		unsigned int width;
++		unsigned int height;
++		uint16_t one;
++	};
++
++	/**
++	 * \param[in] pattern Channel at each of the 16 cell positions, row major
++	 * \param[in] blackLevel Sensor pedestal, subtracted before any gain
++	 * \param[in] bitDepth Significant bits of the raw format, e.g. 10
++	 *
++	 * \a bitDepth is not cosmetic. The CPU debayer indexes 256-entry lookup
++	 * tables with the raw value shifted down to 8 bits, so a value above the
++	 * format's full scale indexes out of bounds. Shading gains reach 3.5x on
++	 * this hardware, which is comfortably enough to get there, so the output
++	 * is clamped to full scale rather than to the container.
++	 */
++	RgbIrToBayer(const Channel pattern[16], uint16_t blackLevel,
++		     unsigned int bitDepth = 10);
++
++	/**
++	 * \brief Convert one frame to half-resolution Bayer
++	 * \param[in] src 16-bit input, \a srcStride bytes per line
++	 * \param[in] srcWidth Input width, must be a multiple of 4
++	 * \param[in] srcHeight Input height, must be a multiple of 4
++	 * \param[out] dst 16-bit output, half the input dimensions
++	 * \param[in] order Bayer order to emit
++	 * \param[in] shading Optional per-channel gain maps
++	 *
++	 * The output mosaic is GRBG by default: green at (0,0), red at (0,1),
++	 * blue at (1,0), green at (1,1).
++	 *
++	 * Chroma is one value per 4x4 cell. Red and blue are only 2 of the 16
++	 * positions each and a 2x2 output quad has exactly one slot for each,
++	 * so they map straight across with nothing discarded and there is
++	 * nothing to gain by doing more.
++	 *
++	 * Green is the choice. The cell holds eight of them and the quad has
++	 * two slots, so averaging all eight into ONE value and writing it to
++	 * both would leave luma flat across the cell - the output effectively
++	 * 4x4 binned when the geometry only calls for 2x. The mosaic makes
++	 * better available for free: split the cell into four 2x2 quadrants and
++	 * each holds exactly two greens, so the quad's two green slots can
++	 * carry the top-left and bottom-right quadrant means instead of one
++	 * number twice. Green then sits at the same density it does in Bayer,
++	 * so that is real detail, not interpolation. setSharpness() slides
++	 * between the two, and it is a noise trade rather than a free win - see
++	 * there before reaching for it. Luma is what the eye reads for
++	 * sharpness anyway, which is why green gets this treatment and chroma
++	 * does not.
++	 *
++	 * \return 0 on success, -EINVAL if the dimensions are not multiples of 4
++	 */
++	int convertSharp(const uint8_t *src, unsigned int srcWidth,
++			 unsigned int srcHeight, unsigned int srcStride,
++			 uint16_t *dst, unsigned int dstStride,
++			 Order order = Order::GRBG,
++			 const ShadingMap *shading = nullptr) const;
++
++private:
++	/*
++	 * Per-band IR statistics.
++	 *
++	 * Every field is a plain sum, so bands merge by adding. They have to be
++	 * per band rather than per object: convertSharp() runs its cell loop on
++	 * several threads, and accumulating straight into the members would be
++	 * a data race on every cell.
++	 */
++	struct IrStats {
++		int64_t sum = 0;
++		uint32_t samples = 0;
++		uint32_t diffCount = 0;
++		uint32_t diffHist[256] = {};
++	};
++
++	/*
++	 * Shared per-cell work: gather, average, shade, re-add the pedestal.
++	 * Green is returned per 2x2 quadrant of the cell, in raster order
++	 * (top-left, top-right, bottom-left, bottom-right).
++	 */
++	void cellValuesSharp(const uint8_t *lines[4], unsigned int cx,
++			     unsigned int cols, unsigned int cy,
++			     unsigned int rows, const ShadingMap *shading,
++			     uint16_t G[4], uint16_t &R, uint16_t &B,
++			     IrStats &stats) const;
++
++	/* Positions within the cell holding each channel, and how many. */
++	uint8_t positions_[4][8];
++	uint8_t counts_[4];
++	float sharpness_ = 1.0f;
++	unsigned int chromaBlur_ = 0;
++	mutable std::vector<uint16_t> chromaR_;
++	mutable std::vector<uint16_t> chromaB_;
++	unsigned int activeY0_ = 0;
++	unsigned int activeY1_ = 0;
++	uint16_t blackLevel_;
++	uint16_t maxValue_;
++	float irSubtract_ = 0.0f;
++
++	/*
++	 * Adaptive IR subtraction state. Statistics are gathered during the
++	 * conversion, which already has every cell in registers, and applied to
++	 * the next frame; exposure moves far slower than 33 ms, and this avoids
++	 * a second pass over five megapixels.
++	 */
++	static constexpr unsigned int kIrHistBins = 256;
++	bool irAdaptive_ = false;
++	mutable float irEffective_ = 0.0f;
++	mutable float irSigmaCell_ = 0.0f;
++	mutable int64_t irSum_ = 0;
++	mutable uint32_t irSamples_ = 0;
++	mutable uint32_t irDiffHist_[kIrHistBins] = {};
++	mutable uint32_t irDiffCount_ = 0;
++	/*
++	 * How much to subtract for each possible cell IR level, rebuilt once a
++	 * frame. A table because the shrinkage is a divide, and a divide in the
++	 * per-cell path is 300k of them a frame for a curve that only changes
++	 * when the light does.
++	 */
++	mutable std::vector<int32_t> irSubTable_;
++
++	/*
++	 * Created on first use and reused, so the threads are made once rather
++	 * than 30 times a second. Mutable because convertSharp() is const: it
++	 * does not change what the object represents, only how the work is
++	 * divided.
++	 */
++	unsigned int threads_ = 1;
++	mutable std::unique_ptr<ThreadPool> pool_;
++
++	/*
++	 * Scale an IR subtraction down as a cell approaches saturation.
++	 *
++	 * The model colour_true = colour_measured - k*IR holds only while
++	 * nothing is clipped. In a blown highlight - a ceiling light, a
++	 * reflection off anything shiny - every channel including IR pins at
++	 * full scale, so the subtraction removes k times the whole signal and
++	 * the result clamps at zero. The brightest thing in the frame comes out
++	 * BLACK: measured on this hardware, 14.1% of the pixels around a
++	 * ceiling light, against 0% with the subtraction disabled.
++	 *
++	 * Above the knee the measurement can no longer be trusted, so the
++	 * correction is faded out rather than switched off, which would put a
++	 * visible edge around every highlight. At full scale nothing is
++	 * subtracted and clipped white stays white, which is what a blown
++	 * highlight should look like.
++	 */
++	int32_t irRolloff(int32_t d, int32_t cellMax) const;
++
++	void irStatsReset() const;
++	void irStatsAccumulate(const int32_t cell[16], IrStats &stats) const;
++	void irStatsMerge(const IrStats &stats) const;
++	void irStatsFinish() const;
++
++	/* One band of the cell loop, and one band of the chroma blur. */
++	void convertBand(const uint8_t *src, unsigned int srcStride,
++			 uint16_t *dst, unsigned int dstPitch,
++			 unsigned int cols, unsigned int rows,
++			 unsigned int cyBegin, unsigned int cyEnd,
++			 Order order, const ShadingMap *shading,
++			 bool blurChroma, IrStats &stats) const;
++	void blurBand(uint16_t *dst, unsigned int dstPitch, unsigned int cols,
++		      unsigned int cyBegin, unsigned int cyEnd,
++		      unsigned int cyLow, unsigned int cyHigh, Order order) const;
++	void irBuildTable() const;
++
++	/* Amount to subtract from R, G and B for a cell whose IR average is \a ir */
++	int32_t irSubtractFor(int32_t ir) const
++	{
++		if (ir <= 0 || irSubTable_.empty())
++			return 0;
++		return irSubTable_[ir < (int32_t)irSubTable_.size()
++					   ? ir : irSubTable_.size() - 1];
++	}
++
++public:
++	/**
++	 * \brief Set how much of the infrared plane to subtract from R, G and B
++	 * \param[in] k Coefficient, 0 disables
++	 *
++	 * Every colour photosite on this sensor also responds to near-infrared,
++	 * so the colour channels carry an IR pedestal that desaturates them.
++	 * Subtracting k times the cell's IR average removes it.
++	 *
++	 * The trade is noise. IR is by far the weakest channel here - of order
++	 * 9 counts against green's 98 - so subtracting it adds its noise to all
++	 * three colour channels, and the penalty scales with k. Judged by eye
++	 * on this hardware, k=1.0 is visibly cleaner than k=2.0 while k=2.0 is
++	 * the more colour-accurate; saturation applied afterwards buys chroma
++	 * without that noise cost, so prefer a low k with more saturation.
++	 */
++	/**
++	 * \brief Split each frame across \a n threads, including the caller's
++	 * \param[in] n Total threads, 0 or 1 for the single-threaded path
++	 *
++	 * The work divides into horizontal bands of cell rows. Bands are
++	 * independent in the first pass - a cell reads only its own 4x4 source
++	 * block - and the chroma blur that follows is separated from it by a
++	 * barrier, so it can read across band boundaries safely. Neither pass
++	 * writes outside its own band.
++	 *
++	 * Beyond the physical core count this stops helping: the pass is
++	 * limited by memory bandwidth as much as arithmetic, and two SMT
++	 * siblings share one set of load/store units. Measure before assuming
++	 * hardware_concurrency() is the right number.
++	 */
++	void setThreads(unsigned int n)
++	{
++		const unsigned int want = n < 1 ? 1 : n;
++		if (want == threads_ && (pool_ || want == 1))
++			return;
++		threads_ = want;
++		pool_ = want > 1 ? std::make_unique<ThreadPool>(want) : nullptr;
++	}
++
++	void setIrSubtract(float k)
++	{
++		irSubtract_ = k;
++		irEffective_ = k;
++		irBuildTable();
++	}
++
++	/**
++	 * \brief Scale the IR coefficient by how much of IR is real signal
++	 *
++	 * A fixed coefficient is only right while the IR plane is well exposed.
++	 * IR is by far the weakest channel here, so it is the first to run out
++	 * of photons. Measured on this sensor in one frame: a well-lit patch
++	 * carries 61 counts of IR under 13.6 of noise, an SNR of 4.5, while a
++	 * dim patch of the same frame carries 3 counts under 5.2, an SNR of
++	 * 0.6. Subtracting 2x of the latter from R, G and B is subtracting
++	 * noise, not infrared - on a dark-room frame k=2.0 produced 1.7x the
++	 * grain of k=0.5, for saturation that was barely present to begin with.
++	 *
++	 * Rather than add another knob to get wrong, pick k to minimise the
++	 * total error. Writing I for the true IR, s for the noise on the
++	 * estimate of it, and a for the coefficient set by setIrSubtract(),
++	 * subtracting k*(I + n) leaves a residual colour cast of (a - k)*I and
++	 * injects noise of k*s. The sum of squares
++	 *
++	 *     (a - k)^2 * I^2 + k^2 * s^2
++	 *
++	 * is minimised at
++	 *
++	 *     k = a * I^2 / (I^2 + s^2) = a * SNR^2 / (1 + SNR^2)
++	 *
++	 * which is Wiener shrinkage, and carries no tuning constant of its own:
++	 * it returns the full tuned coefficient where IR is clean and falls
++	 * away as IR becomes noise. On the two measurements above, with s the
++	 * noise on the cell average rather than on one pixel, it gives 1.98 in
++	 * the lit patch and 1.14 in the dim one.
++	 *
++	 * Crucially k is applied PER CELL, using that cell's own IR average as
++	 * I. A single frame-wide coefficient is the wrong object: a frame that
++	 * contains a lamp and a dim wall has a mean IR dominated by the lamp, so
++	 * global MSE says keep subtracting - measured on this hardware, a whole
++	 * dark room held k at 1.99 - while the wall, where the grain actually
++	 * is, sits at 3 counts of IR under 5 of noise. Shrinking per cell asks
++	 * the question where it matters and needs no frame mean at all.
++	 *
++	 * Only the noise estimate is frame-wide, which is what it should be:
++	 * read noise does not vary across the sensor, and estimating it from
++	 * the whole frame is what makes it robust. It is measured on the
++	 * previous frame, since exposure moves far slower than 33 ms.
++	 *
++	 * Note the cell IR average is the mean of counts_[Infrared] samples, so
++	 * its noise is sigma/sqrt(n) - four IR pixels per cell here, so half.
++	 * Using the per-pixel sigma instead would shrink twice as hard as the
++	 * algebra calls for.
++	 */
++	void setIrAdaptive(bool on) { irAdaptive_ = on; }
++
++	/**
++	 * \brief Representative coefficient for the last frame
++	 *
++	 * The coefficient now varies per cell, so this reports the value at the
++	 * frame's mean IR level - a summary for logging, not the thing applied.
++	 */
++	float effectiveIrSubtract() const { return irEffective_; }
++
++	/** \brief Effective coefficient for a cell whose IR average is \a ir */
++	float irCoefficientAt(int32_t ir) const
++	{
++		return ir > 0 ? (float)irSubtractFor(ir) / (float)ir : 0.0f;
++	}
++
++	/**
++	 * \brief Smooth red and blue across neighbouring cells
++	 * \param[in] radius 0 disables, 1 is a 3x3 cell average, 2 is 5x5
++	 *
++	 * Chroma is where the noise actually is. Measured on a flat patch of the
++	 * finished pipeline: luma sd 5.64, Cb 5.56, but **Cr 10.03** - red-
++	 * difference noise is nearly double the luma. Red sits at only 2 of the
++	 * 16 mosaic positions, an eighth the density of green, and the colour
++	 * matrix then amplifies that row 1.90x.
++	 *
++	 * Smoothing it is unusually cheap here because red and blue are ALREADY
++	 * per-cell - one value per 4x4 block of sensor pixels. Averaging across
++	 * neighbouring cells blurs something that was never sharp, while green,
++	 * which carries the detail the eye reads as sharpness, is untouched.
++	 */
++	void setChromaBlur(unsigned int radius) { chromaBlur_ = radius; }
++
++	/**
++	 * \brief Restrict conversion to a band of output rows
++	 * \param[in] y0 First output row to produce
++	 * \param[in] y1 One past the last output row to produce
++	 *
++	 * The consumer of this conversion crops. On this machine the pre-pass
++	 * emits 1296x972 and the debayer then reads a 1280x720 window at
++	 * (8,126), so 252 of the 972 rows - 26% - are computed and thrown away.
++	 * Converting only the band that is actually read removes that work from
++	 * every frame, and the pipeline is CPU bound on one core.
++	 *
++	 * Rows outside the band are left untouched, so the caller must not read
++	 * them. Pass y1 <= y0 to disable and convert everything.
++	 */
++	void setActiveRows(unsigned int y0, unsigned int y1)
++	{
++		activeY0_ = y0;
++		activeY1_ = y1;
++	}
++
++	/**
++	 * \brief How much intra-cell green detail convertSharp() restores
++	 * \param[in] k 0 for the cell mean, 1 for the quadrant mean, clamped
++	 *
++	 * 0 makes every output green the mean of all eight in the cell, written
++	 * to both green slots of the quad, which is the quietest option and
++	 * leaves luma flat across the cell. 1 gives each green slot its own 2x2
++	 * quadrant mean, which is the sharpest. Values between blend the two.
++	 *
++	 * This is a resolution-for-noise trade and NOT a free win. Measured on
++	 * a real frame: 1 gives 1.49x the vertical detail but 1.43x the noise,
++	 * leaving detail-to-noise essentially unchanged at 1.04x. Averaging two
++	 * samples instead of eight can only divide read noise by sqrt(2) rather
++	 * than sqrt(8). On a low-detail scene the extra grain is what you see;
++	 * on a detailed one, the detail is. Hence a knob rather than a default.
++	 */
++	void setSharpness(float k) { sharpness_ = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k); }
++};
++
++} /* namespace libcamera */
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -119,6 +119,16 @@
+ 		}
+ 	}
+ 
++	/*
++	 * The RGB-IR pre-pass is implemented in the CPU debayer only, so it
++	 * takes precedence over GPU debayering.
++	 */
++	if (DebayerCpu::rgbIrRequested(configuration) && softISPMode != "cpu") {
++		LOG(SoftwareIsp, Info)
++			<< "RGB-IR processing requested, using the CPU debayer";
++		softISPMode = "cpu";
++	}
++
+ 	if (!softISPMode || softISPMode == "gpu") {
+ 		if (eGL::isAvailable()) {
+ 			debayer_ = std::make_unique<DebayerEGL>(std::move(stats), cm);
+--- a/src/libcamera/software_isp/temporal_denoise.cpp
++++ b/src/libcamera/software_isp/temporal_denoise.cpp
+@@ -0,0 +1,334 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2026, Sahan Nissanka
++ *
++ * Motion-adaptive temporal denoise for the software ISP.
++ */
++
++#include "temporal_denoise.h"
++
++#include <algorithm>
++#include <string.h>
++
++namespace libcamera {
++
++void TemporalDenoise::configure(float alpha, uint16_t threshold)
++{
++	if (alpha < 0.01f)
++		alpha = 0.01f;
++	else if (alpha > 1.0f)
++		alpha = 1.0f;
++	alpha_ = alpha;
++	threshold_ = threshold ? threshold : 1;
++}
++
++void TemporalDenoise::setGainMap(const uint16_t *map, unsigned int mapW,
++				 unsigned int mapH, uint16_t one,
++				 unsigned int frameW, unsigned int frameH,
++				 unsigned int rowOffset)
++{
++	if (map == gainMap_ && mapW == gainMapW_ && mapH == gainMapH_ &&
++	    one == gainOne_ && frameW == frameW_ && frameH == frameH_ &&
++	    rowOffset == rowOffset_)
++		return;
++
++	gainMap_ = map;
++	gainMapW_ = mapW;
++	gainMapH_ = mapH;
++	gainOne_ = one;
++	frameW_ = frameW;
++	frameH_ = frameH;
++	rowOffset_ = rowOffset;
++	gainDirty_ = true;
++}
++
++namespace {
++
++/* Bilinear sample of a coarse map at normalised (u, v), both in [0, 1]. */
++uint32_t sampleMap(const uint16_t *map, unsigned int mw, unsigned int mh,
++		   float u, float v)
++{
++	if (mw < 2 || mh < 2)
++		return map[0];
++
++	const float fx = u * (mw - 1), fy = v * (mh - 1);
++	unsigned int x0 = (unsigned int)fx, y0 = (unsigned int)fy;
++	if (x0 > mw - 2)
++		x0 = mw - 2;
++	if (y0 > mh - 2)
++		y0 = mh - 2;
++	const float dx = fx - x0, dy = fy - y0;
++
++	const float a = map[y0 * mw + x0], b = map[y0 * mw + x0 + 1];
++	const float c = map[(y0 + 1) * mw + x0], d = map[(y0 + 1) * mw + x0 + 1];
++	const float top = a + (b - a) * dx, bot = c + (d - c) * dx;
++	return (uint32_t)(top + (bot - top) * dy + 0.5f);
++}
++
++} /* namespace */
++
++void TemporalDenoise::buildTileScale(unsigned int tx, unsigned int ty)
++{
++	tileScale_.assign((size_t)tx * ty, 256);
++	if (!gainMap_ || !gainOne_ || !frameW_ || !frameH_)
++		return;
++
++	for (unsigned int by = 0; by < ty; by++) {
++		for (unsigned int bx = 0; bx < tx; bx++) {
++			/*
++			 * Tile centre, in absolute frame coordinates - the
++			 * caller may hand us only the band it converted.
++			 */
++			const float cx = bx * kTile + kTile / 2.0f;
++			const float cy = by * kTile + kTile / 2.0f + rowOffset_;
++			const float u = std::min(1.0f, cx / (float)(frameW_ - 1));
++			const float v = std::min(1.0f, cy / (float)(frameH_ - 1));
++			const uint32_t g = sampleMap(gainMap_, gainMapW_, gainMapH_, u, v);
++			uint32_t s = g * 256u / gainOne_;
++			if (s < 1)
++				s = 1;
++			else if (s > 65535)
++				s = 65535;
++			tileScale_[(size_t)by * tx + bx] = (uint16_t)s;
++		}
++	}
++}
++
++void TemporalDenoise::apply(uint16_t *frame, size_t count)
++{
++	if (alpha_ >= 1.0f) {
++		motionFraction_ = 1.0f;
++		return;
++	}
++
++	/*
++	 * First frame, or a geometry change: seed the history and emit the
++	 * frame untouched. Blending against a stale buffer of a different size
++	 * would be worse than not denoising at all.
++	 */
++	if (history_.size() != count) {
++		history_.assign(frame, frame + count);
++		motionFraction_ = 1.0f;
++		return;
++	}
++
++	/*
++	 * Motion is decided over runs of kBlock samples rather than per sample,
++	 * and each run's mean |cur - prev| has the frame's own noise floor
++	 * subtracted from it first. The runs are linear, not square: at this
++	 * width one run is about a fifth of a Bayer row, which is compact
++	 * enough to localise motion and avoids the addressing a 2D tile needs.
++	 *
++	 * Both parts are needed. Per-sample differences ARE the noise in a
++	 * still scene, so using them directly drives the blend weight up and
++	 * throttles the very averaging this exists to do - measured 1.44x
++	 * instead of the 2.6x the recursion should give at alpha 0.25.
++	 * Averaging |d| over a block does not help on its own either, because
++	 * E[|d|] stays at the noise level however many samples go into it; only
++	 * the *variance* of the estimate falls. Subtracting the floor is what
++	 * actually separates "this moved" from "this is a sensor".
++	 *
++	 * The floor is estimated from the frame itself, as the 10th percentile
++	 * of the block means, so it tracks exposure and analogue gain with no
++	 * tuning. In a still scene almost every block is noise, so a low
++	 * percentile is the noise level by construction.
++	 */
++	/*
++	 * Motion is decided over square TILES when the geometry is known.
++	 *
++	 * It used to be runs of consecutive samples, which at this width is a
++	 * horizontal strip a fifth of a row wide. A moving edge updated some
++	 * strips and not others and left horizontal seams across it, which reads
++	 * as interlacing combing - the most obvious artefact the filter produced.
++	 *
++	 * Each tile's mean |cur - prev| has the frame's own noise floor
++	 * subtracted before it counts as motion. Both parts are needed:
++	 * per-sample differences ARE the noise in a still scene, so using them
++	 * directly throttles the averaging (measured 1.44x instead of 2.6x); and
++	 * averaging |d| alone does not help, because E[|d|] stays at the noise
++	 * level however many samples go into it. Only subtracting the floor
++	 * separates "this moved" from "this is a sensor".
++	 */
++	const bool tiled = width_ > 0 && height_ > 0 &&
++			   (size_t)width_ * height_ <= count;
++	const unsigned int tx = tiled ? (width_ + kTile - 1) / kTile : 0;
++	const unsigned int ty = tiled ? (height_ + kTile - 1) / kTile : 0;
++	const unsigned int blocks = tiled ? tx * ty
++					  : (unsigned int)((count + kBlock - 1) / kBlock);
++	blockMotion_.resize(blocks);
++
++	auto tileBounds = [&](unsigned int b, unsigned int &x0, unsigned int &x1,
++			      unsigned int &y0, unsigned int &y1) {
++		const unsigned int bx = b % tx, by = b / tx;
++		x0 = bx * kTile; x1 = std::min(x0 + kTile, width_);
++		y0 = by * kTile; y1 = std::min(y0 + kTile, height_);
++	};
++
++	for (unsigned int b = 0; b < blocks; b++) {
++		uint32_t acc = 0;
++		unsigned int n = 0;
++		if (tiled) {
++			unsigned int x0, x1, y0, y1;
++			tileBounds(b, x0, x1, y0, y1);
++			for (unsigned int y = y0; y < y1; y += 2) {
++				const size_t row = (size_t)y * width_;
++				for (unsigned int x = x0; x < x1; x += 2) {
++					int32_t d = (int32_t)frame[row + x] -
++						    (int32_t)history_[row + x];
++					acc += d < 0 ? -d : d;
++					n++;
++				}
++			}
++		} else {
++			const size_t s0 = (size_t)b * kBlock;
++			const size_t s1 = std::min(s0 + kBlock, count);
++			for (size_t i = s0; i < s1; i += 4) {
++				int32_t d = (int32_t)frame[i] - (int32_t)history_[i];
++				acc += d < 0 ? -d : d;
++				n++;
++			}
++		}
++		blockMotion_[b] = (uint16_t)(n ? acc / n : 0);
++	}
++
++	/*
++	 * Divide out the gain applied to each tile, so a tile's motion means
++	 * the same thing wherever it sits. Without this the shading-amplified
++	 * corners read as permanent motion and are never averaged at all.
++	 */
++	if (tiled && gainMap_) {
++		if (gainDirty_ || tileScale_.size() != blocks) {
++			buildTileScale(tx, ty);
++			gainDirty_ = false;
++		}
++		for (unsigned int b = 0; b < blocks; b++) {
++			const uint32_t s = tileScale_[b];
++			blockMotion_[b] = (uint16_t)((uint32_t)blockMotion_[b] * 256u / s);
++		}
++	}
++
++	/* nth_element, not sort: only the 10th percentile is wanted. */
++	scratch_.assign(blockMotion_.begin(), blockMotion_.end());
++	const size_t k = scratch_.size() / 10;
++	std::nth_element(scratch_.begin(), scratch_.begin() + k, scratch_.end());
++	const int32_t floor = scratch_[k];
++
++	const int32_t aFix = static_cast<int32_t>(alpha_ * 256.0f + 0.5f);
++	const int32_t thr = threshold_;
++	size_t moving = 0;
++
++	auto weightOf = [&](unsigned int b) -> int32_t {
++		int32_t m = (int32_t)blockMotion_[b] - floor;
++		if (m < 0)
++			m = 0;
++		return m >= thr ? 256 : aFix + (256 - aFix) * m / thr;
++	};
++
++	if (tiled) {
++		/*
++		 * Interpolate the weight between tile centres rather than
++		 * stepping it at tile edges.
++		 *
++		 * One weight per 32x32 tile makes the tile itself visible: when
++		 * something moves, neighbouring tiles average by different
++		 * amounts and the seams between them read as SQUARES drifting
++		 * over the picture. It is the same failure as the horizontal
++		 * combing that square tiles replaced - the artefact follows
++		 * whatever shape the motion decision is quantised to, so the fix
++		 * is to stop it being quantised at all on the output side.
++		 *
++		 * The decision stays per tile, which is what makes it robust
++		 * against noise; only its APPLICATION is smoothed. A pixel takes
++		 * a bilinear blend of the four tile weights around it, so the
++		 * weight field is continuous and no edge exists to see.
++		 */
++		weights_.resize(blocks);
++		for (unsigned int b = 0; b < blocks; b++) {
++			weights_[b] = weightOf(b);
++			if (weights_[b] > 200)
++				moving++;
++		}
++
++		/*
++		 * Walked in spans rather than per pixel. The obvious form - work
++		 * out which tiles a pixel sits between, and interpolate - costs
++		 * two signed divisions and two clamps per pixel, and measured
++		 * 79.7 ms a frame against 26: 12 fps. Between two tile centres
++		 * the pair of tiles is fixed and the blend advances by a
++		 * constant, so the whole thing reduces to one add per pixel.
++		 */
++		weights_.resize(blocks);
++		for (unsigned int b = 0; b < blocks; b++) {
++			weights_[b] = weightOf(b);
++			if (weights_[b] > 200)
++				moving++;
++		}
++
++		const int32_t half = kTile / 2;
++		vcol_.resize(tx);
++
++		for (unsigned int y = 0; y < height_; y++) {
++			const int32_t gy = (int32_t)y - half;
++			const int32_t by0 = gy < 0 ? 0 : std::min((int32_t)ty - 1, gy / (int32_t)kTile);
++			const int32_t by1 = std::min((int32_t)ty - 1, by0 + 1);
++			const int32_t fy = gy < 0 ? 0 : gy - by0 * (int32_t)kTile;
++			const int32_t *rowA = &weights_[(size_t)by0 * tx];
++			const int32_t *rowB = &weights_[(size_t)by1 * tx];
++
++			/* Vertical blend once per tile column: w * kTile. */
++			for (unsigned int bx = 0; bx < tx; bx++)
++				vcol_[bx] = rowA[bx] * (kTile - fy) + rowB[bx] * fy;
++
++			uint16_t *f = frame + (size_t)y * width_;
++			uint16_t *h = history_.data() + (size_t)y * width_;
++
++			auto run = [&](unsigned int x0, unsigned int x1, int32_t acc,
++				       int32_t step) {
++				for (unsigned int x = x0; x < x1; x++, acc += step) {
++					/* acc is w * kTile * kTile; kTile^2 = 1024. */
++					const int32_t w = acc >> 10;
++					const int32_t cur = f[x], prev = h[x];
++					const int32_t out = prev + ((cur - prev) * w >> 8);
++					const uint16_t v = (uint16_t)(out < 0 ? 0 : out);
++					f[x] = v;
++					h[x] = v;
++				}
++			};
++
++			/* Before the first tile centre the weight is simply tile 0's. */
++			const unsigned int lead = std::min((unsigned int)half, width_);
++			run(0, lead, vcol_[0] * kTile, 0);
++
++			for (unsigned int bx = 0; bx + 1 < tx; bx++) {
++				const unsigned int x0 = half + bx * kTile;
++				if (x0 >= width_)
++					break;
++				const unsigned int x1 = std::min(x0 + kTile, width_);
++				run(x0, x1, vcol_[bx] * kTile, vcol_[bx + 1] - vcol_[bx]);
++			}
++
++			/* And after the last centre, the last tile's. */
++			const unsigned int tail = std::min(width_, half + (tx - 1) * kTile);
++			run(tail, width_, vcol_[tx - 1] * kTile, 0);
++		}
++	} else {
++		for (unsigned int b = 0; b < blocks; b++) {
++			const int32_t w = weightOf(b);
++			if (w > 200)
++				moving++;
++			const size_t s0 = (size_t)b * kBlock;
++			const size_t s1 = std::min(s0 + kBlock, count);
++			for (size_t i = s0; i < s1; i++) {
++				const int32_t cur = frame[i], prev = history_[i];
++				const int32_t out = prev + ((cur - prev) * w >> 8);
++				const uint16_t v = (uint16_t)(out < 0 ? 0 : out);
++				frame[i] = v;
++				history_[i] = v;
++			}
++		}
++	}
++
++	motionFraction_ = blocks ? static_cast<float>(moving) / blocks : 0.0f;
++}
++
++} /* namespace libcamera */
+--- a/src/libcamera/software_isp/temporal_denoise.h
++++ b/src/libcamera/software_isp/temporal_denoise.h
+@@ -0,0 +1,143 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2026, Sahan Nissanka
++ *
++ * Motion-adaptive temporal denoise for the software ISP.
++ */
++
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <vector>
++
++namespace libcamera {
++
++/**
++ * \brief Recursive temporal denoise with a soft motion gate
++ *
++ * This sensor is noise limited, not resolution limited: trading green
++ * resolution against noise in the mosaic conversion leaves detail-to-noise
++ * flat, which says the photons - not the algorithm - are the constraint. The
++ * only way to get more information out is to use more photons, and the cheapest
++ * source of those is the previous frame.
++ *
++ * Each sample is mixed toward its own history:
++ *
++ *     out = prev + w * (cur - prev)
++ *
++ * with w falling to \a alpha where the sample is unchanged and rising to 1
++ * where it has moved:
++ *
++ *     w = alpha + (1 - alpha) * min(1, |cur - prev| / threshold)
++ *
++ * A hard threshold would be cheaper but it switches per sample, and because the
++ * switching is driven by noise it sparkles in exactly the flat areas this is
++ * meant to clean up. The ramp costs one multiply and does not.
++ *
++ * In still areas the recursion converges to a noise reduction of
++ * sqrt(alpha / (2 - alpha)): 0.25 gives 2.6x, 0.5 gives 1.7x. Moving areas fall
++ * back to the current frame and are neither cleaned nor smeared, which is the
++ * right trade for video calls, where most of the frame is wall.
++ *
++ * \a threshold must sit above the noise floor or noise reads as motion and
++ * nothing is ever averaged. Measured floor here is 6.6 to 9.4 counts at 10 bits
++ * depending on the sharpness setting, so the default is well clear of it.
++ */
++class TemporalDenoise
++{
++public:
++	/**
++	 * \param[in] alpha Weight of the current frame where nothing moved,
++	 *	0 < alpha <= 1. Lower denoises harder. 1 disables.
++	 * \param[in] threshold Difference, in raw counts, at which a sample is
++	 *	taken as moving and passed through untouched.
++	 */
++	void configure(float alpha, uint16_t threshold);
++
++	/**
++	 * \brief Tell the filter the frame geometry
++	 *
++	 * Without this, motion is decided over runs of consecutive samples, which
++	 * at this width is a horizontal STRIP about a fifth of a row wide, not a
++	 * compact region. A moving edge then updates some strips and not others
++	 * and leaves horizontal seams across it - the artefact reads as
++	 * interlacing combing. With the geometry known the same decision is made
++	 * over square tiles instead.
++	 */
++	void setGeometry(unsigned int width, unsigned int height)
++	{
++		width_ = width;
++		height_ = height;
++	}
++
++	/**
++	 * \brief Tell the filter how much the noise has been amplified, and where
++	 *
++	 * Lens shading is applied before this runs, and it multiplies the corners
++	 * of this sensor by up to 3.5x - signal AND noise alike. The motion test
++	 * is a single threshold in raw counts, so amplified corner noise sails
++	 * past it, every corner tile is classified as moving, and the filter
++	 * passes it straight through. Measured on this hardware: temporal noise
++	 * 1.11 at the centre against 3.43 in the corner, where turning shading
++	 * off gave 1.06 in BOTH. The denoise was doing nothing over most of the
++	 * frame area, which is most of what a viewer sees.
++	 *
++	 * Raising the threshold is not the fix. At 140 the corners came right
++	 * (3.43 -> 1.81) and the centre went to 6.16, because real motion then
++	 * fell under the threshold and got averaged into a smear.
++	 *
++	 * So divide the known amplification back out: each tile's motion is
++	 * scaled by the gain applied there, and the threshold and noise floor
++	 * then mean the same thing everywhere. \a map is the green plane of the
++	 * shading map, spanning the frame; null disables the correction.
++	 *
++	 * \param[in] rowOffset Absolute frame row of this band's first row, since
++	 *	the caller may pass only the band it converted.
++	 */
++	void setGainMap(const uint16_t *map, unsigned int mapW, unsigned int mapH,
++			uint16_t one, unsigned int frameW, unsigned int frameH,
++			unsigned int rowOffset);
++
++	/** \brief Denoise \a frame of \a count samples in place */
++	void apply(uint16_t *frame, size_t count);
++
++	/** \brief Forget the history, e.g. after a mode change */
++	void reset() { history_.clear(); }
++
++	/** \brief Fraction of blocks treated as moving by the last apply() */
++	float lastMotionFraction() const { return motionFraction_; }
++
++private:
++	/* Recompute the per-tile gain; cheap, and only on a geometry change. */
++	void buildTileScale(unsigned int tx, unsigned int ty);
++
++	static constexpr unsigned int kBlock = 256;   /* fallback when geometry is unknown */
++	static constexpr unsigned int kTile = 32;     /* square tile side, in samples */
++
++	unsigned int width_ = 0;
++	unsigned int height_ = 0;
++	std::vector<uint16_t> history_;
++	std::vector<uint16_t> blockMotion_;
++	std::vector<uint16_t> scratch_;
++	/* Per-tile blend weight, 0-256, blended bilinearly across the frame. */
++	std::vector<int32_t> weights_;
++	/* Vertically blended weights, one per tile column, rebuilt each row. */
++	std::vector<int32_t> vcol_;
++	/* Per-tile gain, 8.8 fixed point, 256 = unity. Rebuilt only on change. */
++	std::vector<uint16_t> tileScale_;
++	const uint16_t *gainMap_ = nullptr;
++	unsigned int gainMapW_ = 0;
++	unsigned int gainMapH_ = 0;
++	unsigned int frameW_ = 0;
++	unsigned int frameH_ = 0;
++	unsigned int rowOffset_ = 0;
++	uint16_t gainOne_ = 0;
++	bool gainDirty_ = true;
++	float alpha_ = 1.0f;
++	uint16_t threshold_ = 32;
++	float motionFraction_ = 0.0f;
++};
++
++} /* namespace libcamera */
+--- a/src/libcamera/software_isp/thread_pool.h
++++ b/src/libcamera/software_isp/thread_pool.h
+@@ -0,0 +1,155 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Copyright (C) 2026, Sahan Nissanka
++ *
++ * A fixed-size worker pool for splitting one frame across cores.
++ */
++
++#pragma once
++
++#include <condition_variable>
++#include <functional>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++namespace libcamera {
++
++/**
++ * \brief Run one function over N bands of a frame and wait for all of them
++ *
++ * The software ISP runs entirely on one thread. On this hardware that thread
++ * sits at 99.9% of a core while the other seven logical CPUs idle, and the
++ * frame rate is simply 1000 / (milliseconds of work). Splitting the frame into
++ * horizontal bands is the obvious remedy, and the pre-pass was already written
++ * in row bands for an unrelated reason - setActiveRows() skips the rows the
++ * debayer discards - so the shape was already there.
++ *
++ * Threads are created once and parked, not created per frame. At 30 fps a
++ * per-frame std::thread costs its creation and teardown 120 times a second,
++ * which on measurement here is a few milliseconds a frame - a meaningful
++ * fraction of what the threading is trying to save.
++ *
++ * The caller runs band 0 itself rather than handing all bands to workers and
++ * blocking. That keeps one fewer thread in the system, and more importantly it
++ * means the single-threaded case costs exactly a function call: with no
++ * workers, run() is a loop on the calling thread and no synchronisation
++ * happens at all.
++ *
++ * run() returns only when every band is finished, so consecutive run() calls
++ * are separated by a barrier. That is what lets the pre-pass thread its two
++ * passes independently even though the second reads what the first wrote in
++ * neighbouring bands.
++ */
++class ThreadPool
++{
++public:
++	/**
++	 * \param[in] threads Total bands to run in parallel, including the
++	 * caller's own. 0 or 1 means no worker threads are created.
++	 */
++	explicit ThreadPool(unsigned int threads)
++	{
++		for (unsigned int i = 1; i < threads; i++)
++			workers_.emplace_back([this, i] { worker(i); });
++	}
++
++	~ThreadPool()
++	{
++		{
++			std::lock_guard<std::mutex> lock(mutex_);
++			stop_ = true;
++			generation_++;
++		}
++		start_.notify_all();
++		for (auto &t : workers_)
++			t.join();
++	}
++
++	ThreadPool(const ThreadPool &) = delete;
++	ThreadPool &operator=(const ThreadPool &) = delete;
++
++	/** \brief Bands this pool can run at once, counting the caller */
++	unsigned int size() const { return workers_.size() + 1; }
++
++	/**
++	 * \brief Call \a fn(i) for i in [0, bands) and return once all have run
++	 *
++	 * \a bands must not exceed size(). Anything thrown by \a fn propagates
++	 * on the calling thread only, so \a fn must not throw - the callers
++	 * here are noexcept in practice.
++	 */
++	void run(unsigned int bands, const std::function<void(unsigned int)> &fn)
++	{
++		if (bands <= 1 || workers_.empty()) {
++			for (unsigned int i = 0; i < bands; i++)
++				fn(i);
++			return;
++		}
++
++		if (bands > size())
++			bands = size();
++
++		{
++			std::lock_guard<std::mutex> lock(mutex_);
++			fn_ = &fn;
++			bands_ = bands;
++			pending_ = bands - 1;
++			generation_++;
++		}
++		start_.notify_all();
++
++		fn(0);
++
++		std::unique_lock<std::mutex> lock(mutex_);
++		done_.wait(lock, [this] { return pending_ == 0; });
++	}
++
++private:
++	void worker(unsigned int index)
++	{
++		uint64_t seen = 0;
++		for (;;) {
++			const std::function<void(unsigned int)> *fn;
++			unsigned int bands;
++			{
++				std::unique_lock<std::mutex> lock(mutex_);
++				start_.wait(lock, [this, seen] {
++					return stop_ || generation_ != seen;
++				});
++				if (stop_)
++					return;
++				seen = generation_;
++				fn = fn_;
++				bands = bands_;
++			}
++
++			/*
++			 * Fewer bands than workers is legitimate - a short
++			 * active band, or a caller asking for less - and those
++			 * workers simply go back to waiting. They are not
++			 * counted in pending_, so nothing waits on them.
++			 */
++			if (index >= bands)
++				continue;
++
++			(*fn)(index);
++
++			std::lock_guard<std::mutex> lock(mutex_);
++			if (--pending_ == 0)
++				done_.notify_one();
++		}
++	}
++
++	std::vector<std::thread> workers_;
++	std::mutex mutex_;
++	std::condition_variable start_;
++	std::condition_variable done_;
++	const std::function<void(unsigned int)> *fn_ = nullptr;
++	uint64_t generation_ = 0;
++	unsigned int bands_ = 0;
++	unsigned int pending_ = 0;
++	bool stop_ = false;
++};
++
++} /* namespace libcamera */

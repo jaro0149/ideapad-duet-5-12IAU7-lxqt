@@ -1,0 +1,11 @@
+[Unit]
+Description=Extra Fn keys (F8 flight mode, PrtSc area screenshot, Insert editor) for the Lenovo Duet 5 dock keyboard
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/libexec/duet-fn-keys
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

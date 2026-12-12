@@ -1,0 +1,60 @@
+int3472: discrete: map GPIO type 0x08 ("Power1") to a dvdd supply on GCTI5035
+
+Lenovo IdeaPad Duet 5 12IAU7: the GC5035 rear camera's control logic
+(\_SB.PC00.DSC1) declares a GPIO of type 0x08, which Linux reports as
+"GPIO type 0x08 unknown; the sensor may not work" and leaves off. Windows'
+iactrllogic64.sys names types in this order: Reset, Enable, Strobe, Torch,
+Flash, LedRear, LedFront, Power0, Power1, Standby, WriteProtect, PowerEn,
+Mclk, PrivateLED, ?, ?, Avdd, Core, Handshake, HDMI_INT_IO, ... which matches
+every type Linux knows (0x0b power enable, 0x0c clk, 0x0d privacy LED, 0x10
+dovdd, 0x12 handshake, 0x13 hotplug), so 0x08 is a second power supply.
+Register it as the sensor's "dvdd" regulator.
+
+Also log each GPIO's raw _DSM value at info level (diagnostics).
+
+--- a/discrete.c
++++ b/discrete.c
+@@ -139,6 +139,19 @@
+ 	NULL
+ };
+ 
++/*
++ * Windows' control logic driver names GPIO type 0x08 "Power1" (0x07 is
++ * "Power0"); Linux does not know it and leaves that supply off, so the sensor
++ * never answers on I2C. On the Lenovo IdeaPad Duet 5 12IAU7 the GC5035 rear
++ * camera (module CJAK519) has its core supply on such a pin.
++ */
++#define INT3472_GPIO_TYPE_POWER1				0x08
++
++static const char * const power1_hids_dvdd[] = {
++	"GCTI5035", /* gc5035 */
++	NULL
++};
++
+ static const char * const power_enable_hids_enable[] = {
+ 	"INT347E", /* ov7251 */
+ 	NULL
+@@ -179,6 +192,13 @@
+ 		.type_to = INT3472_GPIO_TYPE_RESET,
+ 		.con_id = "enable",
+ 	},
++	{	/* "Power1" supply pin, see INT3472_GPIO_TYPE_POWER1 */
++		.hids = power1_hids_dvdd,
++		.type_from = INT3472_GPIO_TYPE_POWER1,
++		.type_to = INT3472_GPIO_TYPE_POWER_ENABLE,
++		.con_id = "dvdd",
++		.enable_time_us = GPIO_REGULATOR_ENABLE_TIME,
++	},
+ 	{	/* Sensors which expect "vana" as con_id for power enable */
+ 		.hids = power_enable_hids_vana,
+ 		.type_from = INT3472_GPIO_TYPE_POWER_ENABLE,
+@@ -345,6 +365,9 @@
+ 	}
+ 
+ 	type = FIELD_GET(INT3472_GPIO_DSM_TYPE, obj->integer.value);
++	dev_info(int3472->dev, "GPIO %s pin %d: _DSM 0x%08llx (type 0x%02x)\n",
++		 agpio->resource_source.string_ptr, agpio->pin_table[0],
++		 obj->integer.value, type);
+ 
+ 	int3472_get_con_id_and_polarity(int3472, &type, &con_id, &gpio_flags, &enable_time_us);
+ 

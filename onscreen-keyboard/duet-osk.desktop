@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=On-screen keyboard (tablet mode)
+Comment=Maliit on-screen keyboard while the Duet 5 keyboard is detached
+Exec=systemctl --user restart duet-osk.service
+Terminal=false
+NoDisplay=true

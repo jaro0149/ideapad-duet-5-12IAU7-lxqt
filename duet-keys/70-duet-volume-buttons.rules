@@ -1,0 +1,4 @@
+# Lenovo Duet 5: let the logged-in seat user read the built-in i8042 "AT keyboard"
+# device, which carries only the side volume buttons (the dock keyboard is USB
+# and is not affected). Used by duet-volume-repeat for hold-to-repeat.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_PATH}=="platform-i8042-serio-0", TAG+="uaccess"

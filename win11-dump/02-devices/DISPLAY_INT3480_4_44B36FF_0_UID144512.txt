@@ -1,0 +1,69 @@
+﻿# Intel(R) AVStream Camera
+
+KeyName                                   Data                                                                                                                                                                   
+-------                                   ----                                                                                                                                                                   
+DEVPKEY_Device_DeviceDesc                 Intel(R) AVStream Camera                                                                                                                                               
+DEVPKEY_Device_HardwareIds                VIDEO\VEN_8086&DEV_46B3&SUBSYS_3B3D17AA&REV_0C&INT3480; VIDEO\VEN_8086&DEV_46B3&SUBSYS_3B3D17AA&INT3480; VIDEO\VEN_8086&DEV_46B3&INT3480; VIDEO\INT3480                
+DEVPKEY_Device_CompatibleIds              INTC#ACPI3480                                                                                                                                                          
+DEVPKEY_Device_Service                    camera                                                                                                                                                                 
+DEVPKEY_Device_Class                      Camera                                                                                                                                                                 
+DEVPKEY_Device_ClassGuid                  {CA3E7AB9-B4C3-4AE6-8251-579EF933890F}                                                                                                                                 
+DEVPKEY_Device_Driver                     {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}\0000                                                                                                                            
+DEVPKEY_Device_ConfigFlags                0                                                                                                                                                                      
+DEVPKEY_Device_Manufacturer               Intel Corporation                                                                                                                                                      
+DEVPKEY_Device_PDOName                    \Device\000000b2                                                                                                                                                       
+DEVPKEY_Device_Capabilities               224                                                                                                                                                                    
+DEVPKEY_Device_BusTypeGuid                {C6CA0D74-E43B-4ABD-A63A-4BD2AD319D60}                                                                                                                                 
+DEVPKEY_Device_LegacyBusType              15                                                                                                                                                                     
+DEVPKEY_Device_BusNumber                  0                                                                                                                                                                      
+DEVPKEY_Device_EnumeratorName             DISPLAY                                                                                                                                                                
+DEVPKEY_Device_Security                   Win32_SecurityDescriptor                                                                                                                                               
+DEVPKEY_Device_Characteristics            256                                                                                                                                                                    
+DEVPKEY_Device_Address                    13440                                                                                                                                                                  
+DEVPKEY_Device_PowerData                  56; 0; 0; 0; 4; 0; 0; 0; 9; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 0; 1; 0; 0; 0; 4; 0; 0; 0; 4; 0; 0; 0; 4; 0; 0; 0; 4; 0; 0; 0; 4; 0; 0; 0; 0; 0; 0; 0
+DEVPKEY_Device_RemovalPolicy              1                                                                                                                                                                      
+DEVPKEY_Device_RemovalPolicyDefault       1                                                                                                                                                                      
+DEVPKEY_Device_InstallState               0                                                                                                                                                                      
+DEVPKEY_Device_BaseContainerId            {00000000-0000-0000-FFFF-FFFFFFFFFFFF}                                                                                                                                 
+DEVPKEY_NAME                              Intel(R) AVStream Camera                                                                                                                                               
+DEVPKEY_Device_InstanceId                 DISPLAY\INT3480\4&44B36FF&0&UID144512                                                                                                                                  
+DEVPKEY_Device_DevNodeStatus              25174026                                                                                                                                                               
+DEVPKEY_Device_ProblemCode                0                                                                                                                                                                      
+DEVPKEY_Device_Parent                     PCI\VEN_8086&DEV_46B3&SUBSYS_3B3D17AA&REV_0C\3&11583659&0&10                                                                                                           
+DEVPKEY_Device_Siblings                   SWD\DRIVERENUM\IGCC&4&44b36ff&0; DISPLAY\LEN819D\4&44b36ff&0&UID8388713                                                                                                
+DEVPKEY_Device_SafeRemovalRequired        False                                                                                                                                                                  
+DEVPKEY_Device_ContainerId                {00000000-0000-0000-FFFF-FFFFFFFFFFFF}                                                                                                                                 
+DEVPKEY_Device_IsPresent                  True                                                                                                                                                                   
+DEVPKEY_Device_HasProblem                 False                                                                                                                                                                  
+{83DA6326-97A6-4088-9453-A1923F573B29} 15 True                                                                                                                                                                   
+DEVPKEY_Device_IsRebootRequired           False                                                                                                                                                                  
+DEVPKEY_Device_ReportedDeviceIdsHash      1187023729                                                                                                                                                             
+DEVPKEY_Device_InLocalMachineContainer    True                                                                                                                                                                   
+DEVPKEY_Device_Stack                      \Driver\ksthunk; \Driver\camera; \Driver\ACPI; \Driver\igfxn                                                                                                           
+{A8B865DD-2E3D-4094-AD97-E593A70C75D6} 26 False                                                                                                                                                                  
+{3464F7A4-2444-40B1-980A-E0903CB6D912} 10 3                                                                                                                                                                      
+DEVPKEY_Device_BusReportedDeviceDesc      ISP Camera Device                                                                                                                                                      
+DEVPKEY_Device_ConfigurationId            oem5.inf:VIDEO\INT3480,iacamera.NT                                                                                                                                     
+DEVPKEY_Device_BiosDeviceName             \_SB.PC00.GFX0.IPUA                                                                                                                                                    
+DEVPKEY_Device_ExtendedConfigurationIds   oem4.inf:VIDEO\INT3480,iacamera64.NT,01/07/2022,63.22000.1.1                                                                                                           
+{80497100-8C73-48B9-AAD9-CE387E19C56E} 6  0                                                                                                                                                                      
+{83DA6326-97A6-4088-9453-A1923F573B29} 3  oem5.inf:077b913393debee8:iacamera.NT:63.22000.3.8512:VIDEO\INT3480                                                                                                    
+{83DA6326-97A6-4088-9453-A1923F573B29} 10 PCI\VEN_8086&DEV_46B3&SUBSYS_3B3D17AA&REV_0C\3&11583659&0&10                                                                                                           
+{83DA6326-97A6-4088-9453-A1923F573B29} 25 0                                                                                                                                                                      
+DEVPKEY_Device_InstallDate                17/12/2025 19:25:19                                                                                                                                                    
+DEVPKEY_Device_FirstInstallDate           17/12/2025 19:25:18                                                                                                                                                    
+DEVPKEY_Device_LastArrivalDate            11/12/2026 19:48:58                                                                                                                                                    
+DEVPKEY_Device_LocationPaths              ACPI(_SB_)#ACPI(PC00)#ACPI(GFX0)#ACPI(IPUA)                                                                                                                            
+DEVPKEY_Device_DriverDate                 30/06/2022 02:00:00                                                                                                                                                    
+DEVPKEY_Device_DriverVersion              63.22000.3.8512                                                                                                                                                        
+DEVPKEY_Device_DriverDesc                 Intel(R) AVStream Camera                                                                                                                                               
+DEVPKEY_Device_DriverInfPath              oem5.inf                                                                                                                                                               
+DEVPKEY_Device_DriverInfSection           iacamera.NT                                                                                                                                                            
+DEVPKEY_Device_MatchingDeviceId           VIDEO\INT3480                                                                                                                                                          
+DEVPKEY_Device_DriverProvider             Intel                                                                                                                                                                  
+DEVPKEY_Device_DriverRank                 16711683                                                                                                                                                               
+{A8B865DD-2E3D-4094-AD97-E593A70C75D6} 16 ks.inf; KSCAPTUR.inf; machine.inf                                                                                                                                      
+{A8B865DD-2E3D-4094-AD97-E593A70C75D6} 20 oem4.inf                                                                                                                                                               
+
+
+
