@@ -1,0 +1,12 @@
+[Unit]
+Description=Touchpad pinch-to-zoom (Ctrl + wheel) for Miriway, which does not forward pinch gestures
+After=systemd-udevd.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/libexec/duet-pinch-zoom
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
