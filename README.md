@@ -2,7 +2,60 @@
 
 Scripts that set up Fedora on the Lenovo IdeaPad Duet 5 12IAU7 with its
 detachable keyboard, running the **LXQt Wayland session on the Miriway
-compositor**.
+compositor**. Out of the box, much of this tablet does not work under Linux
+or under LXQt on Wayland: the cameras, several Fn keys, the keyboard cover
+over Bluetooth, touch at display scaling, the lock screen without a keyboard.
+Each script fixes one area and can be run again safely.
+
+## What this repository brings
+
+**Hardware that does not work out of the box**
+
+* **Front and rear cameras** (Intel IPU6, OV5678 RGB-IR and GC5035): kernel
+  modules built by DKMS and signed for Secure Boot, a patched libcamera with
+  RGB-IR colour conversion, colour tuning taken from the Windows driver, and
+  PipeWire/Firefox integration.
+* **Keyboard cover over Bluetooth**: its HID descriptor is longer than
+  Bluetooth allows, so Linux ignored it; a HID-BPF program trims it.
+* **Fn keys the kernel drops**: Fn+F8 (flight mode), Fn+PrtSc (area
+  screenshot), Fn+Insert (editor); Fn+F4 remapped to mic mute.
+* **Accelerometer and light sensor**: used for autorotation and automatic
+  brightness.
+
+**Bug fixes for LXQt on Wayland (Miriway)**
+
+* **All media, brightness, lock, screenshot and power keys**: LXQt's key
+  handling is X11-only, so under Wayland none of them did anything.
+* **Screen lock and power button**: LXQt's lock command fails under Miriway,
+  and the power button never reached LXQt; both now lock (and sleep).
+* **Touch and stylus at display scale 1.5**: touches landed 1.5x too far from
+  the top-left corner; a calibration matrix fixes it, in every orientation.
+* **Touchpad**: tap-to-click was off, and pinch-to-zoom never reached apps
+  (Miriway has no pointer-gestures protocol).
+* **Dock touchpad dead after reattaching the keyboard**: a watchdog resets
+  the keyboard when its USB packets overflow.
+* **Sideways LUKS prompt and login screen** on the portrait panel.
+
+**Tablet mode** (keyboard detached; the tablet has no tablet-mode switch, so
+the absence of the USB keyboard is used)
+
+* **Autorotation** from the accelerometer, with touch recalibrated on every
+  turn; landscape again when the keyboard is attached.
+* **On-screen keyboard** (Maliit), only while the keyboard is detached.
+* **PIN lock screen** with a touch number pad: swaylock could not be unlocked
+  without a physical keyboard.
+
+**Improvements**
+
+* Automatic disk unlock with the TPM (Clevis, bound to Secure Boot, PCR 7).
+* Automatic screen brightness that learns your Fn+F5/F6 corrections
+  (Meta+B on/off).
+* Lenovo firmware power profiles in the LXQt battery tray icon.
+* Per-core CPU, RAM, swap and iGPU load in the LXQt panel.
+* One picture as login screen and lock screen background.
+* Hold-to-repeat for the side volume buttons.
+* Extra swap file on Btrfs next to zram; Bluetooth tray applet; Slovak
+  keyboard layout and formats.
 
 ## Supported device and system
 
@@ -16,66 +69,78 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | Desktop | LXQt 2.5 Wayland session on the Miriway 26.08 compositor |
 | Kernel | 7.3.8-300.fc45 (camera modules are rebuilt for new kernels by DKMS) |
 
-## Scripts
+## Setup scripts
 
-| Script | Description |
-|---|---|
-| `setup-bluetooth.sh` | Blueman tray applet and Bluetooth service |
-| `setup-slovak-locale.sh` | Slovak keyboard, timezone, NTP, Slovak formats |
-| `setup-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; autorotation in tablet mode; touch/stylus calibration |
-| `setup-duet-keys.sh` | Installs all button and Fn-key handling from `duet-keys/` |
-| `setup-luks-tpm.sh` | Automatic LUKS unlock with the TPM (Clevis, PCR 7) |
-| `setup-swap.sh` | 16 GiB swap file on Btrfs alongside zram |
-| `setup-power-profiles.sh` | Lenovo firmware power profiles in the LXQt tray |
-| `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard while the keyboard is detached |
-| `setup-camera.sh` | Front and rear cameras: kernel modules, libcamera, tuning, PipeWire |
-| `setup-sysmon.sh` | Per-core CPU, RAM and swap graphs and iGPU load in the LXQt panel |
-| `setup-bt-folio.sh` | Keyboard cover over Bluetooth: HID-BPF fix for its over-long HID descriptor |
-| `setup-background.sh` | One picture as login screen and lock screen background |
-| `setup-touchpad.sh` | Touchpad tap-to-click, and pinch-to-zoom, which Miriway does not forward to applications |
-| `setup-auto-brightness.sh` | Automatic screen brightness from the light sensor; on/off with Meta+B or a menu entry |
-| `duet-keys/duet-fn-keys.py` | Service: Fn keys the kernel drops |
-| `duet-keys/duet-dock-watchdog.py` | Service: resets the dock keyboard when its touchpad breaks |
-| `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
-| `duet-keys/duet-brightness.sh` | Brightness up/down without root (logind) |
-| `duet-keys/duet-sleep.py` | Power button → sleep |
-| `duet-keys/duet-lock.sh` | Screen lock (starts `duet-lockscreen`) |
-| `duet-keys/duet-lockscreen.py` | Touch lock screen with a PIN pad, works with the keyboard detached |
-| `duet-keys/lxqt-leave-wrapper.sh` | Fixes `lxqt-leave --lockscreen` under Miriway |
-| `duet-keys/duet-screenshot.sh` | Screenshot of screen or region to file and clipboard |
-| `duet-keys/tools/hidcap.py` | Debug: print raw HID reports of the dock keyboard |
-| `autorotate/duet-autorotate.py` | Service: accelerometer → screen orientation and touch calibration while the keyboard is detached |
-| `brightness/duet-auto-brightness.py` | User service: light sensor → screen brightness, learns your corrections |
-| `brightness/duet-auto-brightness-toggle.sh` | Turns auto brightness on/off (Meta+B, menu) |
-| `touchpad/duet-pinch-zoom.py` | Service: touchpad pinch → Ctrl + wheel (zoom) |
-| `onscreen-keyboard/duet-osk.py` | Service: shows Maliit only while the keyboard is detached |
-| `camera/kernel/dkms-build.sh` | DKMS build of the ov5675, gc5035, int3472 and ipu-bridge modules |
-| `camera/kernel/ipu-bridge-patch.py` | Adds the Duet 5 sensors to the stock ipu-bridge module |
-| `camera/tools/gc5035-win-regs.py` | Extracts GC5035 register tables from the Windows driver |
-| `camera/tools/make-tuning.py` | Writes the libcamera tuning file from the Windows `.aiqb` |
-| `camera/tools/rgbir-check.py` | Measures the RGB-IR mosaic phase of a raw frame |
-
-## Running the setup scripts
-
-| Script | What it does | Run as |
+| Script | Description | Run as |
 |---|---|---|
-| `setup-bluetooth.sh` | Bluetooth: Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` (normal user, asks for sudo itself) |
-| `setup-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava with summer/winter time, hardware clock in UTC, NTP time sync, English language with Slovak formats | `sudo ./setup-slovak-locale.sh` |
-| `setup-screen-rotation.sh` | Rotates the portrait panel for the LUKS password prompt and the SDDM login screen; installs the root service `duet-autorotate` (`autorotate/`): **autorotation in tablet mode** (keyboard detached) from the accelerometer, and the touchscreen/stylus calibration for display scaling, rewritten on every rotation; `status` | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
-| `setup-duet-keys.sh` | Configures **all buttons and Fn keys** (table below) | `./setup-duet-keys.sh` (normal user, asks for sudo itself) |
-| `setup-luks-tpm.sh` | Automatic disk unlock with the TPM via Clevis, bound to Secure Boot state (PCR 7); `status`, `bind`, `rebind`, `unbind` | `sudo ./setup-luks-tpm.sh <command>` |
-| `setup-swap.sh` | Extra 16 GiB swap file on Btrfs (`/swap/swapfile`, lower priority) in addition to the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
-| `setup-power-profiles.sh` | Battery saving / balanced / performance modes (Lenovo firmware profiles) via power-profiles-daemon, switchable from LXQt's battery tray icon | `./setup-power-profiles.sh` (normal user, asks for sudo itself) |
-| `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard that appears when a text field gets focus, active only while the keyboard is detached | `./setup-onscreen-keyboard.sh` (normal user, asks for sudo itself) |
-| `setup-camera.sh` | **Cameras**: front (OV5678 RGB-IR) and rear (GC5035) on the Intel IPU6: kernel driver via DKMS (Secure Boot signed), libcamera with RGB-IR colour conversion, colour tuning from the Windows driver, PipeWire/Firefox integration; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` (normal user, asks for sudo itself) |
-| `setup-sysmon.sh` | Panel graphs (LXQt "System Statistics" plugin): one per CPU core, plus RAM and swap, and an iGPU busy % text widget (Custom Command plugin, `sysmon/sysmon-gpu`), first on the right side of the panel; `status`, `uninstall` | `./setup-sysmon.sh` (normal user) |
-| `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: its HID descriptor is longer than BlueZ's 512-byte limit, so the kernel ignores it and keys do nothing; a HID-BPF program (`bt-folio/`) trims it to the complete keyboard, touchpad (as mouse) and media key part, loaded by udev-hid-bpf; `status`, `uninstall` | `./setup-bt-folio.sh` (normal user, asks for sudo itself) |
-| `setup-background.sh` | Sets a JPEG or PNG picture as the background of the SDDM login screen and the lock screen; `status`, `uninstall` | `./setup-background.sh <picture>` (normal user, asks for sudo itself) |
-| `setup-touchpad.sh` | **Tap-to-click** (off by default in libinput; `touchpad_tap_to_click=true` in Miriway's live settings) and **pinch to zoom** on the touchpad: Miriway (Mir) has no Wayland pointer-gestures protocol, so pinches never reach applications; the root service `duet-pinch-zoom` (`touchpad/`) reads the gestures through its own libinput context and sends Ctrl + mouse wheel, which applications treat as zoom; optional zoom step (default `1.15` = 15 % pinch per step); `status`, `uninstall` | `./setup-touchpad.sh [STEP]` (normal user, asks for sudo itself) |
-| `setup-auto-brightness.sh` | **Automatic brightness**: the user service `duet-auto-brightness` (`brightness/`) reads the ambient light sensor (top bezel, 0 lux covered to thousands of lux in daylight) through iio-sensor-proxy and sets the backlight through logind on a log curve, smoothed (fast when it gets brighter, slow when darker, so a hand over the sensor does not dim the screen); changing brightness yourself (Fn+F5/F6) shifts the curve for good; on/off with **Meta+B** or the menu entry "Auto brightness on/off", kept across reboots; `status`, `uninstall` | `./setup-auto-brightness.sh` (normal user, no sudo) |
+| `setup-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava, hardware clock in UTC, NTP, English language with Slovak formats | `sudo ./setup-slovak-locale.sh` |
+| `setup-swap.sh` | Extra 16 GiB swap file on Btrfs, used after the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
+| `setup-screen-rotation.sh` | Panel rotation for the LUKS prompt and the login screen; **autorotation in tablet mode**; touch/stylus calibration for display scaling; `status` | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
+| `setup-bluetooth.sh` | Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` |
+| `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: HID-BPF fix for its over-long HID descriptor; `status`, `uninstall` | `./setup-bt-folio.sh` |
+| `setup-duet-keys.sh` | **All buttons and Fn keys**, screenshots, screen lock with **PIN pad**, power button → sleep (see [Buttons and keys](#buttons-and-keys)) | `./setup-duet-keys.sh` |
+| `setup-touchpad.sh` | Touchpad **tap-to-click** and **pinch-to-zoom**; `status`, `uninstall` | `./setup-touchpad.sh [STEP]` |
+| `setup-onscreen-keyboard.sh` | Maliit on-screen keyboard, active only while the keyboard is detached | `./setup-onscreen-keyboard.sh` |
+| `setup-auto-brightness.sh` | **Automatic brightness** from the light sensor, on/off with Meta+B or a menu entry; `status`, `uninstall` | `./setup-auto-brightness.sh` (no sudo) |
+| `setup-power-profiles.sh` | Lenovo firmware power profiles (battery saving / balanced / performance) in the LXQt battery tray icon | `./setup-power-profiles.sh` |
+| `setup-sysmon.sh` | Per-core CPU, RAM and swap graphs and iGPU load in the LXQt panel; `status`, `uninstall` | `./setup-sysmon.sh` (no sudo) |
+| `setup-background.sh` | One picture as login screen and lock screen background; `status`, `uninstall` | `./setup-background.sh <picture>` |
+| `setup-camera.sh` | **Front and rear cameras**: kernel modules, libcamera, colour tuning, PipeWire; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` |
+| `setup-luks-tpm.sh` | Automatic LUKS disk unlock with the TPM (Clevis, PCR 7); `status`, `bind`, `rebind`, `unbind` | `sudo ./setup-luks-tpm.sh <command>` |
 
-On a fresh install, run them in the order listed. Each script can be run again
-safely: settings are replaced, never duplicated.
+Scripts shown with `./` run as your normal user and ask for sudo themselves
+where needed (except the two marked "no sudo"); they refuse to run with sudo.
+Each script can be run again safely: settings are replaced, never duplicated.
+
+## Installation order
+
+On a fresh install, run the scripts in this order (the order of the table
+above). **Hard** dependencies make a script fail or do only half its job;
+the rest is the order that avoids extra work.
+
+**Before you start**
+
+* Log in to the **LXQt Wayland session** once. `setup-duet-keys.sh`,
+  `setup-touchpad.sh` and `setup-auto-brightness.sh` need
+  `~/.config/lxqt/miriway-shell.settings`, which Miriway creates then.
+* Set the panel's orientation and scale by hand in
+  `~/.config/miriway-shell.display-config`: for landscape with the keyboard,
+  `orientation: right` and `scale: 1.5` under `DSI-1` in the `default`
+  layout. Miriway applies the change at once. `setup-screen-rotation.sh`
+  needs this file.
+* Keep the **keyboard attached** during setup.
+
+| # | Script | Why here / depends on |
+|---|---|---|
+| 1 | `setup-slovak-locale.sh` | First, so the keyboard layout is right in the desktop, the text console and the login screen for everything you type later. Log out and in afterwards. |
+| 2 | `setup-swap.sh` | Independent; any time. |
+| 3 | `setup-screen-rotation.sh` | **Hard:** needs `~/.config/miriway-shell.display-config`, and the keyboard attached on the first run (it takes the docked orientation from the display config). Installs the touch calibration that touch input relies on from here on. Reboot for the LUKS prompt and login screen. |
+| 4 | `setup-bluetooth.sh` | Before `setup-bt-folio.sh`: the folio has to be paired over Bluetooth (in Blueman) for that script to trust it. |
+| 5 | `setup-bt-folio.sh` | After `setup-bluetooth.sh` and pairing the folio (otherwise it cannot mark the folio as trusted, so it does not reconnect by itself). Needed before the keyboard, including its Fn keys, works over Bluetooth at all. |
+| 6 | `setup-duet-keys.sh` | **Hard:** needs the LXQt Wayland session settings file. Then set a lock screen PIN: `duet-lockscreen --set-pin` (until then the lock screen falls back to swaylock, which needs the keyboard). |
+| 7 | `setup-touchpad.sh` | **Hard:** needs the session settings file. |
+| 8 | `setup-onscreen-keyboard.sh` | Independent; needed for typing in apps in tablet mode. |
+| 9 | `setup-auto-brightness.sh` | **Hard:** needs the session settings file (for Meta+B). After `setup-duet-keys.sh`: it learns from your Fn+F5/F6 corrections, which that script makes work. |
+| 10 | `setup-power-profiles.sh` | Independent. |
+| 11 | `setup-sysmon.sh` | Independent (edits the LXQt panel). |
+| 12 | `setup-background.sh` | After `setup-duet-keys.sh`: the lock screen it configures is installed there (it warns otherwise). |
+| 13 | `setup-camera.sh` | Takes a few minutes. With Secure Boot on it enrolls a signing key (MOK) at the next reboot, which **changes PCR 7**. |
+| 14 | `setup-luks-tpm.sh bind` | **Hard:** needs Secure Boot on (it refuses otherwise). **Last**, because it binds to the current PCR 7 value. Run before `setup-camera.sh` and you have to `rebind` after its key enrollment. |
+
+## Repository layout
+
+```
+setup-*.sh            the setup scripts (table above)
+duet-keys/            buttons, Fn keys, lock screen, power button   (setup-duet-keys.sh)
+autorotate/           autorotation and touch calibration service    (setup-screen-rotation.sh)
+touchpad/             pinch-to-zoom service                         (setup-touchpad.sh)
+brightness/           automatic brightness service and toggle       (setup-auto-brightness.sh)
+onscreen-keyboard/    Maliit only while the keyboard is detached    (setup-onscreen-keyboard.sh)
+bt-folio/             HID-BPF fix for the keyboard over Bluetooth    (setup-bt-folio.sh)
+sysmon/               iGPU load widget for the panel                (setup-sysmon.sh)
+camera/               kernel modules, libcamera patches, tools      (setup-camera.sh, see camera/README.md)
+win11-dump/           hardware data collected from Windows
+```
 
 ## Automatic disk unlock (TPM + Clevis)
 
@@ -191,6 +256,57 @@ outside, but it applies changes to its display config file at once.
   current orientation.
 * The login screen always gets the docked orientation, also if the script
   runs in tablet mode with the screen turned.
+
+## Keyboard cover over Bluetooth
+
+While detached, the keyboard cover can connect over Bluetooth ("Lenovo Duet 5
+BT Folio"). It pairs and connects, but keys and touchpad do nothing: its HID
+report descriptor is longer than the 512 bytes Bluetooth allows, BlueZ cuts it
+off, and the kernel cannot parse it ("item fetching failed at offset
+511/512"). `setup-bt-folio.sh` builds a HID-BPF program (`bt-folio/`) that
+trims the descriptor to its first 244 bytes: the complete keyboard, touchpad
+(as a plain mouse, so no gestures), media key and system key parts. udev loads
+it with udev-hid-bpf each time the folio connects; kernel updates need no
+rebuild. Pair the folio first (Blueman); the script marks it as trusted so it
+reconnects by itself.
+
+## Touchpad
+
+* **Tap-to-click** (tap = left click, two-finger tap = right click, three
+  fingers = middle click, tap and drag): libinput leaves tapping off and
+  Miriway does not turn it on. `setup-touchpad.sh` sets
+  `touchpad_tap_to_click=true` in Miriway's live settings file
+  `~/.config/lxqt/miriway-shell.settings` (applied at once).
+* **Pinch to zoom**: Miriway (Mir) has no Wayland pointer-gestures protocol,
+  so pinches never reach applications. The root service `duet-pinch-zoom`
+  (`touchpad/`) reads the gestures through its own libinput context (the
+  touchpad is not grabbed) and sends Ctrl + mouse wheel on a virtual device,
+  which nearly every application treats as zoom. One zoom step per 15 % of
+  pinch; `./setup-touchpad.sh 1.08` zooms faster.
+
+## Automatic brightness
+
+The ambient light sensor sits in the top bezel next to the front camera and
+reads from 0 lux (covered) to thousands of lux in daylight. The user service
+`duet-auto-brightness` (`brightness/`, installed by
+`setup-auto-brightness.sh`) reads it through iio-sensor-proxy and sets the
+backlight through systemd-logind (no root), on a logarithmic curve, never
+below 3 %.
+
+* **Your corrections win:** when you change the brightness yourself
+  (Fn+F5/F6), the curve is shifted so it gives that brightness for the
+  current light; this is kept in `~/.local/state/duet-auto-brightness/`.
+* **Smoothing:** it follows brighter light within seconds, darker light over
+  about 20 seconds, so a hand over the sensor does not dim the screen, and it
+  glides instead of jumping.
+* **On/off:** Meta+B, or "Auto brightness on/off" in the menu (handy in
+  tablet mode); kept across reboots.
+
+## Panel system monitor
+
+`setup-sysmon.sh` adds LXQt "System Statistics" graphs to the panel, one per
+CPU core plus RAM and swap, and an iGPU busy % text widget (Custom Command
+plugin running `sysmon/sysmon-gpu`), first on the right side of the panel.
 
 ## Power profiles
 
@@ -318,10 +434,9 @@ Bluetooth, run `setup-bt-folio.sh` first).
   button is held. A udev `uaccess` rule gives the logged-in user read access
   to that one device; the dock keyboard is not affected.
 
-## Files
+## Files installed by setup-duet-keys.sh
 
 ```
-setup-duet-keys.sh                 installer for all buttons and keys
 duet-keys/
   61-duet5-dock-keyboard.hwdb      -> /etc/udev/hwdb.d/          Fn+F4 remap
   70-duet-volume-buttons.rules     -> /etc/udev/rules.d/         side-button access
@@ -334,10 +449,11 @@ duet-keys/
   duet-lockscreen.py               -> ~/.local/bin/duet-lockscreen
   lxqt-leave-wrapper.sh            -> ~/.local/bin/lxqt-leave
   duet-screenshot.sh               -> ~/.local/bin/duet-screenshot
-  tools/hidcap.py                  raw HID capture, for debugging new keys
-win11-dump/                        hardware data collected from Windows
-  05-drivers/                      Intel Windows camera drivers: local only, not in git
+  tools/hidcap.py                  raw HID capture, for debugging new keys (not installed)
 ```
+
+`win11-dump/05-drivers/` (Intel Windows camera drivers) is kept only locally,
+not in git.
 
 Packages installed: `gtk4-layer-shell`, `swaylock`, `grim`, `slurp`, `wl-clipboard`.
 
@@ -384,9 +500,8 @@ or F2. **Forgotten PIN:** the same, then set a new one with
 **Wi-Fi stays off after flight mode:** `rfkill unblock all`.
 
 **Touchpad dead after reattaching the keyboard:** while detached, the keyboard
-connects over Bluetooth LE if it is paired ("Lenovo Duet 5 BT Folio"). Linux
-cannot use it that way: its HID report map exceeds the 512 bytes Bluetooth LE
-allows ("item fetching failed at offset 511/512"). After reattaching, it can
+connects over Bluetooth LE if it is paired ("Lenovo Duet 5 BT Folio"; usable
+thanks to `setup-bt-folio.sh`). After reattaching, it can
 send oversized USB packets ("usb 1-3: input irq status -75"), and the touchpad
 data is lost. The root service `duet-dock-watchdog` (installed by
 `setup-duet-keys.sh`) sees these errors and resets the keyboard with
