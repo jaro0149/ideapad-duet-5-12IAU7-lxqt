@@ -39,7 +39,8 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
 | `duet-keys/duet-brightness.sh` | Brightness up/down without root (logind) |
 | `duet-keys/duet-sleep.py` | Power button → sleep |
-| `duet-keys/duet-lock.sh` | Screen lock with swaylock |
+| `duet-keys/duet-lock.sh` | Screen lock (starts `duet-lockscreen`) |
+| `duet-keys/duet-lockscreen.py` | Touch lock screen with a PIN pad, works with the keyboard detached |
 | `duet-keys/lxqt-leave-wrapper.sh` | Fixes `lxqt-leave --lockscreen` under Miriway |
 | `duet-keys/duet-screenshot.sh` | Screenshot of screen or region to file and clipboard |
 | `duet-keys/tools/hidcap.py` | Debug: print raw HID reports of the dock keyboard |
@@ -69,7 +70,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-camera.sh` | **Cameras**: front (OV5678 RGB-IR) and rear (GC5035) on the Intel IPU6: kernel driver via DKMS (Secure Boot signed), libcamera with RGB-IR colour conversion, colour tuning from the Windows driver, PipeWire/Firefox integration; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` (normal user, asks for sudo itself) |
 | `setup-sysmon.sh` | Panel graphs (LXQt "System Statistics" plugin): one per CPU core, plus RAM and swap, and an iGPU busy % text widget (Custom Command plugin, `sysmon/sysmon-gpu`), first on the right side of the panel; `status`, `uninstall` | `./setup-sysmon.sh` (normal user) |
 | `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: its HID descriptor is longer than BlueZ's 512-byte limit, so the kernel ignores it and keys do nothing; a HID-BPF program (`bt-folio/`) trims it to the complete keyboard, touchpad (as mouse) and media key part, loaded by udev-hid-bpf; `status`, `uninstall` | `./setup-bt-folio.sh` (normal user, asks for sudo itself) |
-| `setup-background.sh` | Sets a JPEG or PNG picture as the background of the SDDM login screen and the swaylock lock screen; `status`, `uninstall` | `./setup-background.sh <picture>` (normal user, asks for sudo itself) |
+| `setup-background.sh` | Sets a JPEG or PNG picture as the background of the SDDM login screen and the lock screen; `status`, `uninstall` | `./setup-background.sh <picture>` (normal user, asks for sudo itself) |
 | `setup-touchpad.sh` | **Tap-to-click** (off by default in libinput; `touchpad_tap_to_click=true` in Miriway's live settings) and **pinch to zoom** on the touchpad: Miriway (Mir) has no Wayland pointer-gestures protocol, so pinches never reach applications; the root service `duet-pinch-zoom` (`touchpad/`) reads the gestures through its own libinput context and sends Ctrl + mouse wheel, which applications treat as zoom; optional zoom step (default `1.15` = 15 % pinch per step); `status`, `uninstall` | `./setup-touchpad.sh [STEP]` (normal user, asks for sudo itself) |
 | `setup-auto-brightness.sh` | **Automatic brightness**: the user service `duet-auto-brightness` (`brightness/`) reads the ambient light sensor (top bezel, 0 lux covered to thousands of lux in daylight) through iio-sensor-proxy and sets the backlight through logind on a log curve, smoothed (fast when it gets brighter, slow when darker, so a hand over the sensor does not dim the screen); changing brightness yourself (Fn+F5/F6) shifts the curve for good; on/off with **Meta+B** or the menu entry "Auto brightness on/off", kept across reboots; `status`, `uninstall` | `./setup-auto-brightness.sh` (normal user, no sudo) |
 
@@ -151,7 +152,8 @@ picture to change it; `uninstall` goes back to the stock look.
   sets its background in
   `/usr/share/sddm/themes/maldives/theme.conf.user`, which package updates
   leave alone. It shows from the next logout or reboot.
-* **Lock screen:** `image=` and `scaling=fill` in `~/.config/swaylock/config`.
+* **Lock screen:** `image=` and `scaling=fill` in `~/.config/swaylock/config`
+  (read by both `duet-lockscreen` and its fallback swaylock).
   `duet-lock` and `duet-sleep` read it on every lock, so rerunning
   `setup-duet-keys.sh` keeps it. The picture fills the screen and is cropped,
   not stretched; if it cannot be loaded, the screen stays black.
@@ -257,7 +259,7 @@ that process, so they do not get the on-screen keyboard either.
 | Fn+F7 | File manager (PCManFM-Qt) | Key sends Meta+P → Miriway binding |
 | Fn+F8 | Flight mode (Wi-Fi + Bluetooth on/off) | Root service `duet-fn-keys` |
 | Fn+F9 | Settings (LXQt Configuration Center) | Key sends Meta+I → Miriway binding |
-| Fn+F10 | Lock screen (swaylock) | Key sends Meta+L → Miriway binding → `duet-lock` |
+| Fn+F10 | Lock screen (PIN pad) | Key sends Meta+L → Miriway binding → `duet-lock` |
 | Fn+F11 | Switch windows | Handled by Miriway's built-in app switcher; not changed by this setup |
 | Fn+F12 | Calculator (Qalculate!) | Miriway binding |
 | Fn+Insert | Text editor (FeatherPad) | Root service `duet-fn-keys` emits `XF86Editor` → Miriway binding |
@@ -291,8 +293,20 @@ Bluetooth, run `setup-bt-folio.sh` first).
 * **Lock screen.** LXQt's `lxqt-leave --lockscreen` fails under Miriway
   ("Failed to run """), and Miriway runs it on every lock and idle timeout.
   `~/.local/bin/lxqt-leave` (ahead of `/usr/bin` in `PATH`) sends
-  `--lockscreen` to `duet-lock`. `duet-lock` starts swaylock fully detached
-  from its caller, because LXQt kills the processes it starts.
+  `--lockscreen` to `duet-lock`. `duet-lock` starts the lock screen fully
+  detached from its caller, because LXQt kills the processes it starts.
+* **PIN lock screen.** swaylock reads only a physical keyboard, and the
+  on-screen keyboard does not appear over a lock screen (gtklock was tried),
+  so with the keyboard detached there was no way to unlock. `duet-lockscreen`
+  (Python, GTK4, ext-session-lock through gtk4-layer-shell) shows a clock and
+  a large number pad over the lock-screen picture; digits, Backspace, Enter
+  and Escape on a physical keyboard work too. Set the PIN (4-8 digits) with
+  `duet-lockscreen --set-pin`; only a scrypt hash is stored, in
+  `~/.config/duet-lock/pin` (mode 600). After 3 wrong PINs each try waits
+  5 s, 15 s, 45 s, ... up to 5 minutes; the count survives restarts. The PIN
+  replaces the password only on the lock screen: sudo still asks for the
+  password. Without a PIN, swaylock (password) is used, as before.
+  `duet-lockscreen --preview` shows it in a normal window to try it out.
 * **Power button.** `lxqt-powermanagement` blocks systemd-logind's own
   power-key handling but never receives the key under Wayland. `duet-sleep`
   locks the screen, then suspends. It ignores presses during the first
@@ -317,6 +331,7 @@ duet-keys/
   duet-brightness.sh               -> ~/.local/bin/duet-brightness
   duet-sleep.py                    -> ~/.local/bin/duet-sleep
   duet-lock.sh                     -> ~/.local/bin/duet-lock
+  duet-lockscreen.py               -> ~/.local/bin/duet-lockscreen
   lxqt-leave-wrapper.sh            -> ~/.local/bin/lxqt-leave
   duet-screenshot.sh               -> ~/.local/bin/duet-screenshot
   tools/hidcap.py                  raw HID capture, for debugging new keys
@@ -324,7 +339,7 @@ win11-dump/                        hardware data collected from Windows
   05-drivers/                      Intel Windows camera drivers: local only, not in git
 ```
 
-Packages installed: `swaylock`, `grim`, `slurp`, `wl-clipboard`.
+Packages installed: `gtk4-layer-shell`, `swaylock`, `grim`, `slurp`, `wl-clipboard`.
 
 ## Troubleshooting
 
@@ -356,13 +371,15 @@ sudo python3 -I duet-keys/tools/hidcap.py /dev/hidraw3 15
 **Logs**
 
 * Miriway and session messages: `~/.cache/wayland-errors`
-* swaylock: `/run/user/$UID/duet-lock.log`
+* Lock screen: `/run/user/$UID/duet-lock.log`
 * Services: `journalctl -u duet-fn-keys`, `journalctl -u duet-pinch-zoom`,
   `journalctl -u duet-autorotate`, `journalctl --user -u duet-auto-brightness` and
   `journalctl --user -u duet-volume-repeat`
 
 **Stuck lock screen:** switch to a text console with Ctrl+Alt+F3, log in, run
-`pkill swaylock`, then go back with Ctrl+Alt+F1 or F2.
+`pkill duet-lockscreen` (or `pkill swaylock`), then go back with Ctrl+Alt+F1
+or F2. **Forgotten PIN:** the same, then set a new one with
+`duet-lockscreen --set-pin`.
 
 **Wi-Fi stays off after flight mode:** `rfkill unblock all`.
 

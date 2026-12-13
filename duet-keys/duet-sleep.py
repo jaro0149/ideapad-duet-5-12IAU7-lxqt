@@ -30,14 +30,16 @@ except (OSError, ValueError):
 
 with open(STATE, "w") as f:
     f.write(f"{mono} {slept}")
-# Lock first: "swaylock -f" returns only after the lock is in place (it forks
-# its daemon then), so waiting for it guarantees a locked screen on wake.
-if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "swaylock"],
+# Lock first: "duet-lockscreen --daemonize" (or its fallback "swaylock -f")
+# returns only after the lock is in place, so waiting for it guarantees a
+# locked screen on wake.
+if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "duet-lockscreen|swaylock"],
                   stdout=subprocess.DEVNULL).returncode != 0:
     log = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "duet-lock.log"), "a")
     try:
-        subprocess.run(["swaylock", "-f", "-c", "000000"], stdin=subprocess.DEVNULL,
-                       stdout=log, stderr=log, start_new_session=True, timeout=5)
+        subprocess.run([os.path.expanduser("~/.local/bin/duet-lockscreen"), "--daemonize"],
+                       stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                       start_new_session=True, timeout=5)
     except subprocess.TimeoutExpired:
         pass
 subprocess.run(["systemctl", "suspend"], check=False)

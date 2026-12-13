@@ -28,8 +28,8 @@ step() { echo; echo "==> $*"; }
 # ---------------------------------------------------------------------------
 # 1. System part (sudo)
 # ---------------------------------------------------------------------------
-step "Packages: swaylock (lock screen), grim + slurp + wl-clipboard (screenshots), usbutils (usbreset)"
-PKGS=(swaylock grim slurp wl-clipboard usbutils)  # usbutils: usbreset for duet-dock-watchdog
+step "Packages: gtk4-layer-shell (PIN lock screen), swaylock (its fallback), grim + slurp + wl-clipboard (screenshots), usbutils (usbreset)"
+PKGS=(gtk4-layer-shell python3-gobject swaylock grim slurp wl-clipboard usbutils)  # usbutils: usbreset for duet-dock-watchdog
 MISSING=()
 for p in "${PKGS[@]}"; do rpm -q "$p" >/dev/null 2>&1 || MISSING+=("$p"); done
 if ((${#MISSING[@]})); then sudo dnf install -y "${MISSING[@]}"; else echo "already installed"; fi
@@ -74,6 +74,7 @@ step "Helper commands in $BIN"
 install -D -m 755 "$SRC/duet-brightness.sh"     "$BIN/duet-brightness"
 install -D -m 755 "$SRC/duet-sleep.py"          "$BIN/duet-sleep"
 install -D -m 755 "$SRC/duet-lock.sh"           "$BIN/duet-lock"
+install -D -m 755 "$SRC/duet-lockscreen.py"     "$BIN/duet-lockscreen"
 install -D -m 755 "$SRC/duet-screenshot.sh"     "$BIN/duet-screenshot"
 install -D -m 755 "$SRC/duet-volume-repeat.py"  "$BIN/duet-volume-repeat"
 # Shadows /usr/bin/lxqt-leave: Miriway runs "lxqt-leave --lockscreen" on every
@@ -145,5 +146,10 @@ printf '%-28s %s\n' "duet-fn-keys (system)" "$(systemctl is-active duet-fn-keys.
 printf '%-28s %s\n' "duet-dock-watchdog (system)" "$(systemctl is-active duet-dock-watchdog.service)"
 printf '%-28s %s\n' "duet-volume-repeat (user)" "$(systemctl --user is-active duet-volume-repeat.service)"
 echo
+if [[ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/duet-lock/pin" ]]; then
+    echo "Lock screen: no PIN set yet, so it uses swaylock (password, needs the"
+    echo "keyboard). Set a PIN for the touch lock screen: duet-lockscreen --set-pin"
+    echo
+fi
 echo "Done. Miriway reloads key bindings automatically. If Fn+F4 is not yet"
 echo "recognised as Mic Mute, unplug and replug the keyboard (or reboot)."
