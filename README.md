@@ -33,6 +33,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-bt-folio.sh` | Keyboard cover over Bluetooth: HID-BPF fix for its over-long HID descriptor |
 | `setup-background.sh` | One picture as login screen and lock screen background |
 | `setup-touchpad.sh` | Touchpad tap-to-click, and pinch-to-zoom, which Miriway does not forward to applications |
+| `setup-auto-brightness.sh` | Automatic screen brightness from the light sensor; on/off with Meta+B or a menu entry |
 | `duet-keys/duet-fn-keys.py` | Service: Fn keys the kernel drops |
 | `duet-keys/duet-dock-watchdog.py` | Service: resets the dock keyboard when its touchpad breaks |
 | `duet-keys/duet-volume-repeat.py` | Auto-repeat for the side volume buttons |
@@ -43,6 +44,8 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `duet-keys/duet-screenshot.sh` | Screenshot of screen or region to file and clipboard |
 | `duet-keys/tools/hidcap.py` | Debug: print raw HID reports of the dock keyboard |
 | `autorotate/duet-autorotate.py` | Service: accelerometer → screen orientation and touch calibration while the keyboard is detached |
+| `brightness/duet-auto-brightness.py` | User service: light sensor → screen brightness, learns your corrections |
+| `brightness/duet-auto-brightness-toggle.sh` | Turns auto brightness on/off (Meta+B, menu) |
 | `touchpad/duet-pinch-zoom.py` | Service: touchpad pinch → Ctrl + wheel (zoom) |
 | `onscreen-keyboard/duet-osk.py` | Service: shows Maliit only while the keyboard is detached |
 | `camera/kernel/dkms-build.sh` | DKMS build of the ov5675, gc5035, int3472 and ipu-bridge modules |
@@ -68,6 +71,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: its HID descriptor is longer than BlueZ's 512-byte limit, so the kernel ignores it and keys do nothing; a HID-BPF program (`bt-folio/`) trims it to the complete keyboard, touchpad (as mouse) and media key part, loaded by udev-hid-bpf; `status`, `uninstall` | `./setup-bt-folio.sh` (normal user, asks for sudo itself) |
 | `setup-background.sh` | Sets a JPEG or PNG picture as the background of the SDDM login screen and the swaylock lock screen; `status`, `uninstall` | `./setup-background.sh <picture>` (normal user, asks for sudo itself) |
 | `setup-touchpad.sh` | **Tap-to-click** (off by default in libinput; `touchpad_tap_to_click=true` in Miriway's live settings) and **pinch to zoom** on the touchpad: Miriway (Mir) has no Wayland pointer-gestures protocol, so pinches never reach applications; the root service `duet-pinch-zoom` (`touchpad/`) reads the gestures through its own libinput context and sends Ctrl + mouse wheel, which applications treat as zoom; optional zoom step (default `1.15` = 15 % pinch per step); `status`, `uninstall` | `./setup-touchpad.sh [STEP]` (normal user, asks for sudo itself) |
+| `setup-auto-brightness.sh` | **Automatic brightness**: the user service `duet-auto-brightness` (`brightness/`) reads the ambient light sensor (top bezel, 0 lux covered to thousands of lux in daylight) through iio-sensor-proxy and sets the backlight through logind on a log curve, smoothed (fast when it gets brighter, slow when darker, so a hand over the sensor does not dim the screen); changing brightness yourself (Fn+F5/F6) shifts the curve for good; on/off with **Meta+B** or the menu entry "Auto brightness on/off", kept across reboots; `status`, `uninstall` | `./setup-auto-brightness.sh` (normal user, no sudo) |
 
 On a fresh install, run them in the order listed. Each script can be run again
 safely: settings are replaced, never duplicated.
@@ -354,7 +358,7 @@ sudo python3 -I duet-keys/tools/hidcap.py /dev/hidraw3 15
 * Miriway and session messages: `~/.cache/wayland-errors`
 * swaylock: `/run/user/$UID/duet-lock.log`
 * Services: `journalctl -u duet-fn-keys`, `journalctl -u duet-pinch-zoom`,
-  `journalctl -u duet-autorotate` and
+  `journalctl -u duet-autorotate`, `journalctl --user -u duet-auto-brightness` and
   `journalctl --user -u duet-volume-repeat`
 
 **Stuck lock screen:** switch to a text console with Ctrl+Alt+F3, log in, run

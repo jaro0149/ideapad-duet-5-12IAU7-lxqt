@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Auto brightness on/off
+Comment=Turn automatic screen brightness from the light sensor on or off
+Exec=duet-auto-brightness-toggle
+Icon=display-brightness-symbolic
+Categories=Settings;HardwareSettings;
+Terminal=false

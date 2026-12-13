@@ -1,0 +1,11 @@
+[Unit]
+Description=Automatic screen brightness from the ambient light sensor
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/duet-auto-brightness
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
