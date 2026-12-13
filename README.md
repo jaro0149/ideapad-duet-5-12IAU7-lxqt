@@ -22,7 +22,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 |---|---|
 | `setup-bluetooth.sh` | Blueman tray applet and Bluetooth service |
 | `setup-slovak-locale.sh` | Slovak keyboard, timezone, NTP, Slovak formats |
-| `setup-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; touch/stylus calibration |
+| `setup-screen-rotation.sh` | Panel rotation for LUKS prompt and login screen; autorotation in tablet mode; touch/stylus calibration |
 | `setup-duet-keys.sh` | Installs all button and Fn-key handling from `duet-keys/` |
 | `setup-luks-tpm.sh` | Automatic LUKS unlock with the TPM (Clevis, PCR 7) |
 | `setup-swap.sh` | 16 GiB swap file on Btrfs alongside zram |
@@ -42,6 +42,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `duet-keys/lxqt-leave-wrapper.sh` | Fixes `lxqt-leave --lockscreen` under Miriway |
 | `duet-keys/duet-screenshot.sh` | Screenshot of screen or region to file and clipboard |
 | `duet-keys/tools/hidcap.py` | Debug: print raw HID reports of the dock keyboard |
+| `autorotate/duet-autorotate.py` | Service: accelerometer → screen orientation and touch calibration while the keyboard is detached |
 | `touchpad/duet-pinch-zoom.py` | Service: touchpad pinch → Ctrl + wheel (zoom) |
 | `onscreen-keyboard/duet-osk.py` | Service: shows Maliit only while the keyboard is detached |
 | `camera/kernel/dkms-build.sh` | DKMS build of the ov5675, gc5035, int3472 and ipu-bridge modules |
@@ -56,7 +57,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 |---|---|---|
 | `setup-bluetooth.sh` | Bluetooth: Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` (normal user, asks for sudo itself) |
 | `setup-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava with summer/winter time, hardware clock in UTC, NTP time sync, English language with Slovak formats | `sudo ./setup-slovak-locale.sh` |
-| `setup-screen-rotation.sh` | Rotates the portrait panel for the LUKS password prompt and the SDDM login screen; calibrates touchscreen and stylus for display scaling | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
+| `setup-screen-rotation.sh` | Rotates the portrait panel for the LUKS password prompt and the SDDM login screen; installs the root service `duet-autorotate` (`autorotate/`): **autorotation in tablet mode** (keyboard detached) from the accelerometer, and the touchscreen/stylus calibration for display scaling, rewritten on every rotation; `status` | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
 | `setup-duet-keys.sh` | Configures **all buttons and Fn keys** (table below) | `./setup-duet-keys.sh` (normal user, asks for sudo itself) |
 | `setup-luks-tpm.sh` | Automatic disk unlock with the TPM via Clevis, bound to Secure Boot state (PCR 7); `status`, `bind`, `rebind`, `unbind` | `sudo ./setup-luks-tpm.sh <command>` |
 | `setup-swap.sh` | Extra 16 GiB swap file on Btrfs (`/swap/swapfile`, lower priority) in addition to the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
@@ -156,13 +157,34 @@ picture to change it; `uninstall` goes back to the stock look.
 With display scaling (1.5), Miriway maps touches using the physical screen
 size while windows use the scaled size. Each touch then lands 1.5x farther
 from the top-left corner, and only that corner is accurate. This affects
-finger and stylus alike. `setup-screen-rotation.sh` writes
+finger and stylus alike. The service `duet-autorotate` (installed by
+`setup-screen-rotation.sh`) writes
 `/etc/udev/rules.d/71-duet-touch-calibration.rules` with a libinput
 calibration matrix that shrinks touches by 1/scale around the panel corner
 shown at the top-left. The matrix is computed from the orientation and
-`scale:` of `DSI-1` in `~/.config/miriway-shell.display-config`, so **rerun
-the script after changing rotation or scale** (then log out and in). At
-scale 1 the rule is removed.
+`scale:` of `DSI-1` in `~/.config/miriway-shell.display-config`. The service
+rewrites it on start and after every rotation, and reconnects the
+touchscreen (unbind and bind `i2c-HIMX1234:00`) so Miriway reads it at once.
+After changing `scale:`, rerun `setup-screen-rotation.sh`.
+
+## Autorotation in tablet mode
+
+The tablet has no tablet-mode switch, so `duet-autorotate` treats "dock
+keyboard (USB 17EF:6139) absent" as tablet mode; the folio over Bluetooth
+counts as detached. Miriway has no Wayland protocol to rotate the screen from
+outside, but it applies changes to its display config file at once.
+
+* **Keyboard attached:** the accelerometer is not read (no battery cost) and
+  the screen keeps the docked orientation: the orientation of `DSI-1` when
+  `setup-screen-rotation.sh` last ran with the keyboard attached.
+* **Keyboard detached:** the service reads the accelerometer (`iio:device0`
+  "accel_3d", Intel sensor hub) through iio-sensor-proxy. When the tablet has
+  been held still in a new position for a second, it writes the new
+  `orientation:` of `DSI-1` into `~/.config/miriway-shell.display-config` and
+  recalibrates touch (about a second without touch). Lying flat keeps the
+  current orientation.
+* The login screen always gets the docked orientation, also if the script
+  runs in tablet mode with the screen turned.
 
 ## Power profiles
 
@@ -331,7 +353,8 @@ sudo python3 -I duet-keys/tools/hidcap.py /dev/hidraw3 15
 
 * Miriway and session messages: `~/.cache/wayland-errors`
 * swaylock: `/run/user/$UID/duet-lock.log`
-* Services: `journalctl -u duet-fn-keys`, `journalctl -u duet-pinch-zoom` and
+* Services: `journalctl -u duet-fn-keys`, `journalctl -u duet-pinch-zoom`,
+  `journalctl -u duet-autorotate` and
   `journalctl --user -u duet-volume-repeat`
 
 **Stuck lock screen:** switch to a text console with Ctrl+Alt+F3, log in, run

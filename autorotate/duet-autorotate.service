@@ -1,0 +1,13 @@
+[Unit]
+Description=Screen autorotation in tablet mode (keyboard detached) for Miriway
+After=systemd-udevd.service dbus.service
+StartLimitIntervalSec=0
+
+[Service]
+# The display config path is set by setup-screen-rotation.sh in a drop-in.
+ExecStart=/usr/local/libexec/duet-autorotate --config /dev/null
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
