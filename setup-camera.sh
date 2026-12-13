@@ -511,7 +511,7 @@ cmd_install() {
         echo "    Reboot now and enroll the key in the blue MOK screen"
         echo "    (Enroll MOK -> Continue -> Yes -> password -> Reboot)."
         echo "    If the disk password is asked for at that boot, type it, then run"
-        echo "    sudo ./setup-luks-tpm.sh rebind"
+        echo "    ./setup-luks-tpm.sh rebind"
     elif [[ ! -e /sys/bus/i2c/devices/i2c-OVTI5678:00/driver ]]; then
         echo "    Reboot to load the new kernel modules."
     fi

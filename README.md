@@ -73,9 +73,9 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 
 | Script | Description | Run as |
 |---|---|---|
-| `setup-locale.sh` | Keyboard layout (desktop, console, login screen), language, formats and timezone for a locale; hardware clock in UTC, NTP. Keyboard and timezone follow the locale's country unless given; e.g. `sk_SK --lang en_GB` = English with Slovak formats, keyboard and time | `sudo ./setup-locale.sh LOCALE [--lang LANG] [--keymap MAP] [--timezone TZ\|keep]` |
-| `setup-swap.sh` | Extra 16 GiB swap file on Btrfs, used after the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
-| `setup-screen-rotation.sh` | Panel rotation for the LUKS prompt and the login screen; **autorotation in tablet mode**; touch/stylus calibration for display scaling; `status` | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
+| `setup-locale.sh` | Keyboard layout (desktop, console, login screen), language, formats and timezone for a locale; hardware clock in UTC, NTP. Keyboard and timezone follow the locale's country unless given; e.g. `sk_SK --lang en_GB` = English with Slovak formats, keyboard and time | `./setup-locale.sh LOCALE [--lang LANG] [--keymap MAP] [--timezone TZ\|keep]` |
+| `setup-swap.sh` | Extra 16 GiB swap file on Btrfs, used after the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `./setup-swap.sh [command]` |
+| `setup-screen-rotation.sh` | Panel rotation for the LUKS prompt and the login screen; **autorotation in tablet mode**; touch/stylus calibration for display scaling; `status` | `./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
 | `setup-bluetooth.sh` | Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` |
 | `setup-bt-folio.sh` | **Keyboard cover over Bluetooth**: HID-BPF fix for its over-long HID descriptor; `status`, `uninstall` | `./setup-bt-folio.sh` |
 | `setup-duet-keys.sh` | **All buttons and Fn keys**, screenshots, screen lock with **PIN pad**, power button → sleep (see [Buttons and keys](#buttons-and-keys)) | `./setup-duet-keys.sh` |
@@ -86,11 +86,15 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 | `setup-sysmon.sh` | Per-core CPU, RAM and swap graphs and iGPU load in the LXQt panel; `status`, `uninstall` | `./setup-sysmon.sh` (no sudo) |
 | `setup-background.sh` | One picture as login screen and lock screen background; `status`, `uninstall` | `./setup-background.sh <picture>` |
 | `setup-camera.sh` | **Front and rear cameras**: kernel modules, libcamera, colour tuning, PipeWire; `status`, `test [rear]`, `rgbir-check`, `uninstall` | `./setup-camera.sh` |
-| `setup-luks-tpm.sh` | Automatic LUKS disk unlock with the TPM (Clevis, PCR 7); `status`, `bind`, `rebind`, `unbind` | `sudo ./setup-luks-tpm.sh <command>` |
+| `setup-luks-tpm.sh` | Automatic LUKS disk unlock with the TPM (Clevis, PCR 7); `status`, `bind`, `rebind`, `unbind` | `./setup-luks-tpm.sh <command>` |
 
-Scripts shown with `./` run as your normal user and ask for sudo themselves
-where needed (except the two marked "no sudo"); they refuse to run with sudo.
-Each script can be run again safely: settings are replaced, never duplicated.
+**Run every script as your normal user**, without `sudo`: each script asks
+for your sudo password itself when it needs root (except the two marked
+"no sudo"). Scripts that only change system settings (`setup-locale.sh`,
+`setup-swap.sh`, `setup-screen-rotation.sh`, `setup-luks-tpm.sh`) restart
+themselves with sudo at the start, so they ask once; the others configure
+your desktop session and refuse to run with sudo. Each script can be run
+again safely: settings are replaced, never duplicated.
 
 ## Installation order
 
@@ -155,14 +159,14 @@ always works as a fallback.
    The script refuses to bind while Secure Boot is off, because PCR 7 then
    does not depend on what is booted. `--force` overrides this, which is not
    secure.
-2. `sudo ./setup-luks-tpm.sh bind`: installs `clevis-dracut`, asks once for the
+2. `./setup-luks-tpm.sh bind`: installs `clevis-dracut`, asks once for the
    LUKS password, binds the key and rebuilds the initramfs.
 3. Reboot. The disk unlocks without the password prompt.
 
 **When the password prompt comes back:** after a BIOS/firmware update, a
 Secure Boot key or dbx update, or a Secure Boot on/off change, PCR 7 changes
 and the TPM refuses to release the key. Type the password, then run
-`sudo ./setup-luks-tpm.sh rebind` to seal the key to the new value.
+`./setup-luks-tpm.sh rebind` to seal the key to the new value.
 
 `status` shows the Secure Boot state, the current PCR 7 value and the existing
 bindings. `unbind` goes back to password-only unlock.
@@ -185,7 +189,7 @@ installed and why: [camera/README.md](camera/README.md).
    DKMS signing key. Reboot; in the blue *MOK management* screen choose
    *Enroll MOK* -> *Continue* -> *Yes*, type that password, *Reboot*.
    Enrolling a key can change PCR 7: if the disk password prompt appears,
-   type the password and run `sudo ./setup-luks-tpm.sh rebind`.
+   type the password and run `./setup-luks-tpm.sh rebind`.
 3. `./setup-camera.sh status` checks every layer; `./setup-camera.sh test`
    (front) and `./setup-camera.sh test rear` save a picture to
    `~/Pictures/duet5-camera-test/`.
@@ -327,7 +331,7 @@ LXQt's battery tray icon (`showIcon=true`). Right-click the icon and use
 ## Swap
 
 Fedora already swaps to compressed RAM (zram, `/dev/zram0`, about the size of
-RAM). `sudo ./setup-swap.sh` adds a 16 GiB swap file on the disk:
+RAM). `./setup-swap.sh` adds a 16 GiB swap file on the disk:
 
 | Device | Priority | Used |
 |---|---|---|
@@ -337,8 +341,8 @@ RAM). `sudo ./setup-swap.sh` adds a 16 GiB swap file on the disk:
 The file lives in its own Btrfs subvolume `/swap` (not copy-on-write, not
 compressed, left out of root snapshots) and is created with
 `btrfs filesystem mkswapfile`. It sits on the LUKS volume, so swapped-out data
-stays encrypted. Another size: `sudo ./setup-swap.sh install 8g`. Remove it
-again with `sudo ./setup-swap.sh remove`.
+stays encrypted. Another size: `./setup-swap.sh install 8g`. Remove it
+again with `./setup-swap.sh remove`.
 
 ## On-screen keyboard
 

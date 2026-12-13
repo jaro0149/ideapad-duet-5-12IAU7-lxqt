@@ -2,7 +2,7 @@
 # Automatic LUKS unlock with the TPM 2.0 chip via Clevis, bound to PCR 7
 # (Secure Boot state and keys) only.
 #
-# Usage: sudo ./setup-luks-tpm.sh [command] [--device /dev/XXX] [--force]
+# Usage: ./setup-luks-tpm.sh [command] [--device /dev/XXX] [--force]
 #   status   (default) show Secure Boot, TPM, LUKS device and Clevis bindings
 #   bind     add a TPM2 key slot (asks once for your existing LUKS password)
 #   rebind   re-seal the TPM2 binding to the current PCR 7 value; run this after
@@ -18,6 +18,7 @@
 #
 # Your LUKS password is never removed; it always keeps working as a fallback.
 set -euo pipefail
+ARGS=("$@")
 
 PCR_CONFIG='{"pcr_bank":"sha256","pcr_ids":"7"}'
 CMD="status"
@@ -35,9 +36,10 @@ while (($#)); do
     shift
 done
 
+# Run as your normal user: the script restarts itself with sudo (it asks for
+# your password once). Starting it with sudo directly works too.
 if [[ $EUID -ne 0 ]]; then
-    echo "Run as root: sudo $0 $CMD" >&2
-    exit 1
+    exec sudo -- "$(readlink -f "$0")" ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 die()  { echo "Error: $*" >&2; exit 1; }
@@ -67,7 +69,7 @@ require_secure_boot() {
     if ((FORCE)); then
         echo "WARNING: Secure Boot is disabled; binding anyway because of --force."
         echo "         The disk key is NOT protected until you enable Secure Boot"
-        echo "         and run: sudo $0 rebind"
+        echo "         and run: $0 rebind"
         return
     fi
     die "Secure Boot is disabled. Enable it in the firmware setup (F2 at boot), boot

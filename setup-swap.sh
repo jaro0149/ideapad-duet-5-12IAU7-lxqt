@@ -13,12 +13,13 @@
 # "btrfs filesystem mkswapfile", which sets NOCOW and allocates it contiguously.
 # The disk is LUKS-encrypted, so whatever is swapped out stays encrypted.
 #
-# Usage: sudo ./setup-swap.sh [install [SIZE]|status|remove]
+# Usage: ./setup-swap.sh [install [SIZE]|status|remove]
 #   install  (default) create and enable the swap file; SIZE default 16g
 #            (rerun with a different SIZE to resize)
 #   status   show zram, swap devices and memory
 #   remove   disable the swap file and delete it with its subvolume
 set -euo pipefail
+ARGS=("$@")
 
 SUBVOL="/swap"
 SWAPFILE="$SUBVOL/swapfile"
@@ -26,9 +27,10 @@ PRIO=10
 CMD="${1:-install}"
 SIZE="${2:-16g}"
 
+# Run as your normal user: the script restarts itself with sudo (it asks for
+# your password once). Starting it with sudo directly works too.
 if [[ $EUID -ne 0 ]]; then
-    echo "Run as root: sudo $0 [install [SIZE]|status|remove]" >&2
-    exit 1
+    exec sudo -- "$(readlink -f "$0")" ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 FSTAB_LINE="$SWAPFILE none swap defaults,pri=$PRIO 0 0"

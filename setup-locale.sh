@@ -3,18 +3,19 @@
 # text console, desktop (LXQt on Miriway), SDDM login screen. Also sets the
 # hardware clock to UTC and synchronises the time (NTP). Changes persist.
 #
-# Usage: sudo ./setup-locale.sh LOCALE [--lang LANG] [--keymap MAP] [--timezone TZ|keep]
+# Usage: ./setup-locale.sh LOCALE [--lang LANG] [--keymap MAP] [--timezone TZ|keep]
 #   LOCALE      formats (numbers, dates, currency, units, paper), e.g. sk_SK
 #   --lang      language of the desktop and apps, default LOCALE, e.g. en_GB
 #   --keymap    keyboard layout (XKB), default from LOCALE's country (sk_SK -> sk)
 #   --timezone  default from LOCALE's country if it has a single timezone
 #               (sk_SK -> Europe/Bratislava); "keep" leaves it unchanged
 # Examples:
-#   sudo ./setup-locale.sh sk_SK --lang en_GB   English, Slovak formats, keyboard, time
-#   sudo ./setup-locale.sh de_DE --timezone Europe/Berlin
-#   sudo ./setup-locale.sh en_GB --keymap us     British English, US keyboard
+#   ./setup-locale.sh sk_SK --lang en_GB   English, Slovak formats, keyboard, time
+#   ./setup-locale.sh de_DE --timezone Europe/Berlin
+#   ./setup-locale.sh en_GB --keymap us     British English, US keyboard
 # Missing locales are installed (glibc-langpack-*). Safe to rerun.
 set -euo pipefail
+ARGS=("$@")
 
 usage() {
     sed -n 's/^# \{0,1\}//; /^Usage:/,/^Missing/p' "$0" | sed '$d' >&2
@@ -35,9 +36,10 @@ done
 [[ -n $LOCALE ]] || usage
 X11_MODEL="pc105"
 
+# Run as your normal user: the script restarts itself with sudo (it asks for
+# your password once). Starting it with sudo directly works too.
 if [[ $EUID -ne 0 ]]; then
-    echo "Run as root: sudo $0 LOCALE [options]" >&2
-    exit 1
+    exec sudo -- "$(readlink -f "$0")" ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 # sk_SK, sk_SK.UTF-8, sk_SK.utf8 -> sk_SK

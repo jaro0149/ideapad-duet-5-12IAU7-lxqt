@@ -23,25 +23,27 @@
 #        touchscreen so Miriway reads it (about a second without touch).
 #
 # Usage:
-#   sudo ./setup-screen-rotation.sh [right_side_up|left_side_up|upside_down|normal]
+#   ./setup-screen-rotation.sh [right_side_up|left_side_up|upside_down|normal]
 #       install everything (safe to rerun). The argument is the boot/LUKS
 #       screen orientation, default right_side_up; if that screen ends up
 #       rotated the wrong way, rerun with left_side_up.
 #       Rerun after changing scale or the docked orientation in the display
 #       config (with the keyboard attached).
-#   sudo ./setup-screen-rotation.sh status
+#   ./setup-screen-rotation.sh status
 set -euo pipefail
+ARGS=("$@")
 
 CONNECTOR="DSI-1"
 CMD="${1:-right_side_up}"
 case "$CMD" in
     normal|upside_down|left_side_up|right_side_up|status) ;;
-    *) echo "Usage: sudo $0 [right_side_up|left_side_up|upside_down|normal|status]" >&2; exit 1 ;;
+    *) echo "Usage: $0 [right_side_up|left_side_up|upside_down|normal|status]" >&2; exit 1 ;;
 esac
 
+# Run as your normal user: the script restarts itself with sudo (it asks for
+# your password once). Starting it with sudo directly works too.
 if [[ $EUID -ne 0 ]]; then
-    echo "Run as root: sudo $0 [orientation|status]" >&2
-    exit 1
+    exec sudo -- "$(readlink -f "$0")" ${ARGS[@]+"${ARGS[@]}"}
 fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -179,4 +181,4 @@ echo
 echo "Done. Desktop rotation and touch calibration work now; the boot/LUKS"
 echo "screen and the login screen change at the next reboot."
 echo "If the LUKS prompt is now upside down or rotated"
-echo "the wrong way, run: sudo $0 left_side_up"
+echo "the wrong way, run: $0 left_side_up"
