@@ -54,8 +54,8 @@ the absence of the USB keyboard is used)
 * Per-core CPU, RAM, swap and iGPU load in the LXQt panel.
 * One picture as login screen and lock screen background.
 * Hold-to-repeat for the side volume buttons.
-* Extra swap file on Btrfs next to zram; Bluetooth tray applet; Slovak
-  keyboard layout and formats.
+* Extra swap file on Btrfs next to zram; Bluetooth tray applet; keyboard
+  layout, language, formats and timezone for any locale in one step.
 
 ## Supported device and system
 
@@ -73,7 +73,7 @@ models or releases expect to adapt device IDs, kernel patches and paths.
 
 | Script | Description | Run as |
 |---|---|---|
-| `setup-slovak-locale.sh` | Slovak keyboard layout (desktop, console, login screen), timezone Europe/Bratislava, hardware clock in UTC, NTP, English language with Slovak formats | `sudo ./setup-slovak-locale.sh` |
+| `setup-locale.sh` | Keyboard layout (desktop, console, login screen), language, formats and timezone for a locale; hardware clock in UTC, NTP. Keyboard and timezone follow the locale's country unless given; e.g. `sk_SK --lang en_GB` = English with Slovak formats, keyboard and time | `sudo ./setup-locale.sh LOCALE [--lang LANG] [--keymap MAP] [--timezone TZ\|keep]` |
 | `setup-swap.sh` | Extra 16 GiB swap file on Btrfs, used after the compressed RAM swap (zram); `status`, `remove`, `install [SIZE]` | `sudo ./setup-swap.sh [command]` |
 | `setup-screen-rotation.sh` | Panel rotation for the LUKS prompt and the login screen; **autorotation in tablet mode**; touch/stylus calibration for display scaling; `status` | `sudo ./setup-screen-rotation.sh [right_side_up\|left_side_up]` |
 | `setup-bluetooth.sh` | Blueman tray applet and manager (LXQt has none); enables the Bluetooth service | `./setup-bluetooth.sh` |
@@ -112,7 +112,7 @@ the rest is the order that avoids extra work.
 
 | # | Script | Why here / depends on |
 |---|---|---|
-| 1 | `setup-slovak-locale.sh` | First, so the keyboard layout is right in the desktop, the text console and the login screen for everything you type later. Log out and in afterwards. |
+| 1 | `setup-locale.sh` | First, so the keyboard layout is right in the desktop, the text console and the login screen for everything you type later. Log out and in afterwards. |
 | 2 | `setup-swap.sh` | Independent; any time. |
 | 3 | `setup-screen-rotation.sh` | **Hard:** needs `~/.config/miriway-shell.display-config`, and the keyboard attached on the first run (it takes the docked orientation from the display config). Installs the touch calibration that touch input relies on from here on. Reboot for the LUKS prompt and login screen. |
 | 4 | `setup-bluetooth.sh` | Before `setup-bt-folio.sh`: the folio has to be paired over Bluetooth (in Blueman) for that script to trust it. |
